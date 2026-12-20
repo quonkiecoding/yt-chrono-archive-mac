@@ -2,7 +2,7 @@
 #     pyinstaller build/yt_chrono_archive_mac.spec --noconfirm --distpath dist --workpath build/work
 # PyInstaller cannot cross-compile, so this file does nothing useful on Windows.
 from pathlib import Path
-from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules, copy_metadata
 
 ROOT = Path(SPECPATH).parent
 ICON = ROOT / "build" / "work" / "app_icon.icns"          # made by build/build_mac.sh
@@ -13,6 +13,9 @@ datas = [(str(ROOT / "assets"), "assets")]
 datas += collect_data_files("googleapiclient", includes=["discovery_cache/documents/*.json"])
 datas += collect_data_files("certifi")
 datas += collect_data_files("google_auth_oauthlib")
+# The engine's doctor and the GUI read installed-package versions (importlib.metadata); that needs the .dist-info folders.
+for _pkg in ("google-api-python-client", "google-auth", "google-auth-oauthlib", "google-auth-httplib2"):
+    datas += copy_metadata(_pkg)
 
 hiddenimports = (["yt_chrono_archive", "yt_chrono_updater", "photo_toolkit",
                   "google_auth_httplib2", "google_auth_oauthlib.flow"]
