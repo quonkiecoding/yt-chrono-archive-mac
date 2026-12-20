@@ -1,0 +1,46 @@
+name: Build macOS app
+
+# Run it by hand: GitHub -> Actions -> "Build macOS app" -> Run workflow (works from Windows, nothing to install).
+# It also runs when a release is published, and then attaches the Mac files to that release.
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: write      # only used to attach files to a release the maintainer has already published
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest        # Apple Silicon (M1 and newer)
+            arch: arm64
+          - runner: macos-15-intel      # Intel Macs
+            arch: intel
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run the offline tests first
+        run: |
+          python -m pip install pytest -r requirements.txt
+          python -m pytest tests -q
+      - name: Build the app (includes a self-test of the packaged app)
+        run: ./build/build_mac.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: YT-Chrono-Archive-macOS-${{ matrix.arch }}
+          path: |
+            dist/*.zip
+            dist/*.dmg
+          if-no-files-found: error
+      - name: Attach to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" dist/*.zip dist/*.dmg --clobber

@@ -1,0 +1,33 @@
+name: Bug report
+description: Something didn't work as expected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "Never paste your client secret or token files. Review logs before posting."
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `python yt_chrono_archive.py --version`
+    validations: { required: true }
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where did it happen?
+      options: [Command line, Desktop app]
+    validations: { required: true }
+  - type: input
+    id: os
+    attributes:
+      label: OS and Python version
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations: { required: true }
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant log lines (from data/logs/)
+      render: text

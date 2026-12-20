@@ -1,0 +1,35 @@
+# Never commit credentials or personal data
+secrets/
+data/
+*.log
+client_secret*.json
+token_*.json
+*.token
+*.pickle
+yt_chrono_gui_settings.json
+overrides.csv
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+venv/
+.venv/
+build/output/
+build/work/
+dist/
+*.egg-info/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Claude Code local settings (shared CLAUDE.md is committed, personal settings are not)
+.claude/settings.local.json
+CLAUDE.local.md
+
+# Updater state
+installed_release.json
+.update_backup/
