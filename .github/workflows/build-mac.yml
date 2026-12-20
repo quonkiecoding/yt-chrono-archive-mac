@@ -31,7 +31,7 @@ jobs:
           python -m pip install pytest -r requirements.txt
           python -m pytest tests -q
       - name: Build the app (includes a self-test of the packaged app)
-        run: ./build/build_mac.sh
+        run: bash ./build/build_mac.sh
       - uses: actions/upload-artifact@v4
         with:
           name: YT-Chrono-Archive-macOS-${{ matrix.arch }}
