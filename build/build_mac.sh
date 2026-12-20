@@ -32,8 +32,9 @@ codesign --force --deep --sign - "$APP"
 codesign --verify --deep --strict "$APP"
 
 echo "== Self-test of the packaged app (offline)"
-QT_QPA_PLATFORM=offscreen "$APP/Contents/MacOS/YT Chrono Archive" --selftest build/work/selftest-report.txt
-cat build/work/selftest-report.txt
+REPORT="$PWD/build/work/selftest-report.txt"
+QT_QPA_PLATFORM=offscreen "$APP/Contents/MacOS/YT Chrono Archive" --selftest "$REPORT"
+cat "$REPORT"
 
 echo "== Packaging"
 ZIP="dist/YT-Chrono-Archive-macOS-$ARCH.zip"
