@@ -12,7 +12,15 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-latest        # Apple Silicon (M1 and newer)
+    strategy:
+      fail-fast: false          # if one Mac type fails, the other still finishes
+      matrix:
+        include:
+          - runner: macos-latest        # Apple Silicon (M1 and newer)
+            arch: arm64
+          - runner: macos-15-intel      # Intel Macs
+            arch: intel
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -26,7 +34,7 @@ jobs:
         run: bash ./build/build_mac.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: YT-Chrono-Archive-macOS-arm64
+          name: YT-Chrono-Archive-macOS-${{ matrix.arch }}
           path: |
             dist/*.zip
             dist/*.dmg
