@@ -5,7 +5,7 @@
 # YT Chrono Archive for Mac
 
 **Keep one private YouTube playlist with every video on your PC, in the order of the date written in each title.**
-Not the upload date. And it stays free and correct as you keep uploading.
+Not the upload date. And it stays free as you keep uploading.
 
 For **Intel** and **Apple Silicon** Macs. This is the Mac edition of
 [YT Chrono Archive](https://github.com/quonkiecoding/yt-chrono-archive).
