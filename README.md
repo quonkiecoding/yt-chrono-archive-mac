@@ -2,15 +2,18 @@
 
 <img src="assets/app_icon.png" alt="Chrono Archive icon" width="160" />
 
-# YT Chrono Archive
+# YT Chrono Archive for Mac
 
 **Keep one private YouTube playlist with every video on your channel, in the order of the date written in each title.**
 Not the upload date. And it stays correct as you keep uploading.
 
-[![CI](https://github.com/quonkiecoding/yt-chrono-archive/actions/workflows/ci.yml/badge.svg)](https://github.com/quonkiecoding/yt-chrono-archive/actions/workflows/ci.yml)
+For **Intel** and **Apple Silicon** Macs. This is the Mac edition of
+[YT Chrono Archive](https://github.com/quonkiecoding/yt-chrono-archive).
+
+[![Build macOS app](https://github.com/quonkiecoding/yt-chrono-archive-mac/actions/workflows/build-mac.yml/badge.svg)](https://github.com/quonkiecoding/yt-chrono-archive-mac/actions/workflows/build-mac.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)
-![Cost: free](https://img.shields.io/badge/cost-free-brightgreen)
+![macOS 14+](https://img.shields.io/badge/macOS-14%2B-000000?logo=apple&logoColor=white)
+![Chip: Intel and Apple Silicon](https://img.shields.io/badge/chip-Intel%20%7C%20Apple%20Silicon-555555)
 ![Writes only after your approval](https://img.shields.io/badge/writes-only%20after%20your%20approval-orange)
 
 <img src="docs/images/welcome-tour.png" alt="Chrono Archive desktop app showing the first-run welcome tour" width="860" />
@@ -35,56 +38,116 @@ later and it is inserted in its correct place, not at the end.
 - **Never guesses dates.** Missing, invalid or ambiguous dates go to `manual_review.csv`. Fix them with an override file
   instead of editing titles.
 - **Quota aware.** Stops cleanly at YouTube's daily limit and resumes where it stopped.
-- **Bulk upload.** An **Upload** tab (and `upload-scan` / `upload` commands) sends a folder of videos 15 at a time, up
-  to a daily cap of 100, then moves every finished file into an `uploaded` sub-folder you can keep or delete. Same
-  rule as everything else: a dry run first, then your approval. Needs a channel with full feature access (verified
-  phone number), see [docs/usage.md](docs/usage.md#uploading-videos).
-- **Desktop app and CLI.** A PySide6 "Mission Control" GUI (dashboard, timeline, review, console, reports, guided
-  Google setup) on top of the same engine the command line uses.
-- **Tested offline.** 134 tests run against a fake YouTube API: no network, no credentials.
+- **Bulk upload.** Sends a folder of videos 15 at a time, up to a daily cap of 100, then moves every finished file into
+  an `uploaded` sub-folder. A dry run comes first here too. Needs a channel with full feature access (verified phone
+  number), see [docs/usage.md](docs/usage.md#uploading-videos).
+- **Desktop app and command line.** Both use the same engine.
+- **Tested offline.** The tests run against a fake YouTube API: no network, no credentials.
 - **Free and local.** Only Google's own YouTube Data API and your own sign-in. Nothing is hosted.
 
-## Quick start
+## Install the app
 
-### 1. Install
+You need **macOS 14 Sonoma or newer**. You don't need Python.
+
+Open the **Apple menu → About This Mac**, then download the matching file from the
+[latest release](https://github.com/quonkiecoding/yt-chrono-archive-mac/releases/latest):
+
+| About This Mac shows | Your Mac | Download |
+|---|---|---|
+| **Chip:** Apple M... | Apple Silicon | [YT-Chrono-Archive-macOS-arm64.dmg](https://github.com/quonkiecoding/yt-chrono-archive-mac/releases/latest/download/YT-Chrono-Archive-macOS-arm64.dmg) |
+| **Processor:** ... Intel ... | Intel | [YT-Chrono-Archive-macOS-intel.dmg](https://github.com/quonkiecoding/yt-chrono-archive-mac/releases/latest/download/YT-Chrono-Archive-macOS-intel.dmg) |
+
+1. Open the `.dmg` and drag **YT Chrono Archive** into your **Applications** folder.
+2. Open the app. macOS blocks it the first time, because the app is not notarised by Apple.
+3. Go to **System Settings → Privacy & Security**, scroll down, click **Open Anyway** and confirm.
+   On macOS 14 you can instead right-click the app and choose **Open**.
+
+If macOS says the app is damaged, or still won't open it, run this once in Terminal:
 
 ```bash
-git clone https://github.com/quonkiecoding/yt-chrono-archive.git
-cd yt-chrono-archive
-python -m venv venv
+xattr -dr com.apple.quarantine "/Applications/YT Chrono Archive.app"
 ```
 
-Activate the virtual environment:
+A guided tour then walks you through the Google setup. You need your own free Google Cloud OAuth client
+(about 10 minutes, once).
 
-- **Windows:** `venv\Scripts\activate`
-- **macOS / Linux:** `source venv/bin/activate`
+- **Your files** (settings, `secrets/`, `data/`) are in `~/Library/Application Support/YT Chrono Archive/`.
+- **Updates:** download the new `.dmg` from this repository's releases and replace the app. Don't use the in-app
+  updater, which checks the Windows project.
+- **Shortcuts:** `⌘1`–`⌘9` switch pages, `⌘R` syncs, `⌘F` searches the playlist, `⌘T` toggles the theme.
 
-Then install the dependencies:
+> The Apple Silicon build has not yet been tried by the maintainer on a real Apple Silicon Mac.
+
+## Run from source
+
+Only needed for the command line or to change the code. In **Terminal**, get the project. If macOS offers to install
+the Command Line Developer Tools, accept, then run the commands again.
 
 ```bash
+git clone https://github.com/quonkiecoding/yt-chrono-archive-mac.git
+cd yt-chrono-archive-mac
+```
+
+Then follow the steps for your chip. The `python3` that comes with Apple's tools is too old for this project.
+
+### Apple Silicon
+
+Install Python 3.13 from [python.org](https://www.python.org/downloads/macos/), open a new Terminal window, go back to
+the project folder and run:
+
+```bash
+python3.13 -m venv venv
+source venv/bin/activate
 pip install -r requirements.txt
 ```
 
-> You need your own free Google Cloud OAuth client (about 10 minutes, once). See [docs/setup.md](docs/setup.md).
+### Intel
 
-### 2. Run
-
-**Desktop app:** run `python yt_chrono_archive_gui.py`. On first launch a guided tour walks you through the Google
-setup. On Windows, `create_shortcuts.bat` adds Desktop and Start Menu shortcuts with the app icon.
-
-**Command line:**
+Intel Macs need [Miniforge](https://github.com/conda-forge/miniforge): `cryptography`, one of the dependencies, no
+longer has a ready-made Intel Mac package for `pip`, but conda-forge still provides one. Install Miniforge:
 
 ```bash
-python yt_chrono_archive.py doctor                             # check packages and credentials
-python yt_chrono_archive.py sync                               # DRY RUN: writes a report to data/, changes nothing
-python yt_chrono_archive.py apply --approve <CODE> --limit 5   # small test, then check YouTube
-python yt_chrono_archive.py apply --approve <CODE>             # the rest (safe to repeat)
-python yt_chrono_archive.py verify                             # read-only check of the live playlist
-python yt_chrono_archive.py upload-scan --folder D:/videos       # optional: DRY RUN of a bulk upload (no network)
-python yt_chrono_archive.py upload --approve <CODE>            # upload 15 at a time, up to 100 a day
+curl -L -O https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-MacOSX-x86_64.sh
+bash Miniforge3-MacOSX-x86_64.sh
+~/miniforge3/bin/conda init zsh
 ```
 
-### Title format
+Open a new Terminal window, go back to the project folder and run:
+
+```bash
+conda create -n ytca python=3.13 cryptography=51.0.1 cffi=2.1.1
+conda activate ytca
+pip install -r requirements.txt
+```
+
+The `cryptography` version in that command must match the one in `requirements.txt`.
+
+### Use it
+
+In every new Terminal window, go to the project folder and activate the environment first: `source venv/bin/activate`
+(Apple Silicon) or `conda activate ytca` (Intel).
+
+```bash
+python yt_chrono_archive_gui.py                                  # desktop app
+python yt_chrono_archive.py doctor                               # check packages and credentials
+python yt_chrono_archive.py sync                                 # DRY RUN: writes a report to data/, changes nothing
+python yt_chrono_archive.py apply --approve <CODE> --limit 5     # small test, then check YouTube
+python yt_chrono_archive.py apply --approve <CODE>               # the rest (safe to repeat)
+python yt_chrono_archive.py verify                               # read-only check of the live playlist
+python yt_chrono_archive.py upload-scan --folder ~/Movies/to-upload   # optional: DRY RUN of a bulk upload
+python yt_chrono_archive.py upload --approve <PLAN_ID>           # upload 15 at a time, up to 100 a day
+```
+
+- For the command line, save your OAuth client as `secrets/client_secret.json` in the project folder
+  ([docs/setup.md](docs/setup.md), steps 2–5). The source version and the installed app keep separate files.
+- Update with `git pull`. Don't use the in-app **Update** button: it can overwrite these files with the Windows edition.
+
+### Build the app yourself
+
+With the environment active, run `bash build/build_mac.sh`. It puts the `.app`, `.dmg` and `.zip` in `dist/`, built
+for the chip of the Mac you run it on. To build through GitHub instead, see [docs/build-mac.md](docs/build-mac.md).
+
+## Title format
 
 Start each video title with the date as `YYYY MM DD`, followed by anything else, for example
 `2026 12 13 Family trip, part 2`. YouTube strips dashes from titles, so the date is space-separated.
@@ -96,31 +159,37 @@ Start each video title with the date as `YYYY MM DD`, followed by anything else,
 | [docs/setup.md](docs/setup.md) | One-time Google Cloud setup, troubleshooting |
 | [docs/usage.md](docs/usage.md) | Everyday workflow, all commands and options, output files, overrides |
 | [docs/how-it-works.md](docs/how-it-works.md) | API quota table, reorder algorithm, safety design |
+| [docs/build-mac.md](docs/build-mac.md) | Building the Mac app |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Dev setup, running tests, pull requests |
 | [SECURITY.md](SECURITY.md) | Credentials and how to report a vulnerability |
+
+Some guides are shared with the Windows edition: skip anything about `.exe` or `.bat` files. Where they say `Ctrl`
+in the app, press `⌘`.
 
 ## Safety
 
 The program can only: create the archive playlist (when none exists), insert an item, change an item's position,
-upload the video files you approve in the Upload tab, and, only if you pass `--remove-duplicates`, delete an extra
-copy of a video already in the playlist. It never edits or deletes your existing videos or the playlist's title,
-description or privacy, and it never deletes your video files (uploaded ones are moved, not removed). Credentials stay in `secrets/` and are redacted from
-logs. **Never share `client_secret.json` or token files.** Details in [docs/how-it-works.md](docs/how-it-works.md).
+upload the video files you approve, and, only if you pass `--remove-duplicates`, delete an extra copy of a video
+already in the playlist. It never edits or deletes your existing videos or the playlist's title, description or
+privacy, and it never deletes your video files (uploaded ones are moved, not removed). Credentials stay in `secrets/`
+and are redacted from logs. **Never share `client_secret.json` or token files.** Details in
+[docs/how-it-works.md](docs/how-it-works.md).
 
 ## Project layout
 
 ```text
-yt-chrono-archive/
-├── yt_chrono_archive.py        engine + CLI (scan, sync, apply, verify, report)
+yt-chrono-archive-mac/
+├── yt_chrono_archive.py        engine + command line
 ├── yt_chrono_archive_gui.py    PySide6 desktop app (runs the engine's commands)
-├── photo_toolkit.py            optional file-tidying toolkit used by the GUI's Toolkit page
+├── yt_chrono_updater.py        update check used by the desktop app
+├── photo_toolkit.py            optional file-tidying toolkit used by the Toolkit page
 ├── requirements.txt            Python dependencies
 ├── overrides.example.csv       example date overrides file
-├── create_shortcuts.bat        starts build\create_shortcuts.bat (Desktop / Start Menu shortcuts)
+├── build/                      Mac build script and PyInstaller spec
 ├── tests/                      offline test suite (fake YouTube API)
 ├── assets/                     app icon and Inter font (SIL OFL)
 ├── docs/                       guides
-├── .github/                    CI workflow, issue and pull request templates
+├── .github/                    CI and Mac build workflows, issue and pull request templates
 ├── CLAUDE.md                   guidance for Claude Code
 ├── CONTRIBUTING.md
 ├── SECURITY.md
