@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-YT Chrono Archive  -  Mission Control
+YT Chrono Archive
 =====================================
 A desktop interface for yt_chrono_archive.py.  Double-click this file (or run `python yt_chrono_archive_gui.py`)
 instead of typing commands.  It must sit in the same folder as yt_chrono_archive.py.
@@ -11,7 +11,7 @@ What it gives you
   * Review      - videos without a usable date, with one-click date suggestions saved as overrides
   * Console     - live log of whatever is running, progress bar, counters and a safe Stop button
   * Reports     - the dry-run / final reports rendered in-app, plus quick access to every data file
-  * Upload      - upload a folder of videos 15 at a time (up to a daily cap of 100), then move each finished file into an
+  * Upload      - upload a chosen number of videos from a folder (up to a daily cap of 100), then move each finished file into an
                   "uploaded" sub-folder. Scan first (nothing is sent), then approve. Needs a channel with full feature access
   * Setup       - health check, Google sign-in, drag-and-drop your client_secret.json onto the window
   * Settings    - playlist name, privacy filter, quota, folders, dark / light theme, live hue sliders for accent + background colour
@@ -33,6 +33,7 @@ import io
 import json
 import math
 import os
+import queue
 import random
 import re
 import shutil
@@ -45,7 +46,7 @@ from pathlib import Path
 from typing import Optional
 
 APP_NAME = "YT Chrono Archive"
-GUI_VERSION = "2.0.0"
+GUI_VERSION = "2.5.0"
 FROZEN = bool(getattr(sys, "frozen", False))                            # True only inside the packaged .exe
 # Normal run: the project folder (unchanged). Packaged .exe: the folder the .exe sits in, so settings, data and
 # secrets live next to it exactly as they do next to the .py files.
@@ -177,10 +178,10 @@ try:
                                QPalette, QPixmap, QShortcut, QTextCursor)
     from PySide6.QtWidgets import (QAbstractButton, QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox,
                                    QDialog, QDoubleSpinBox, QFileDialog, QFrame, QGraphicsOpacityEffect, QGridLayout,
-                                   QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+                                   QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                    QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton, QRadioButton,
                                    QScrollArea, QSizePolicy, QSlider, QSpinBox, QStackedWidget, QStyledItemDelegate,
-                                   QTableView, QTableWidget, QTableWidgetItem, QTextBrowser, QTextEdit, QVBoxLayout,
+                                   QTableView, QTableWidget, QPlainTextEdit, QTableWidgetItem, QTextBrowser, QTextEdit, QToolTip, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
                                    QWidget)
 except ImportError as exc:                                              # pragma: no cover
     _fatal(APP_NAME, f"PySide6 could not be loaded ({exc}).\n\nInstall it with:\n  {sys.executable} -m pip install PySide6")
@@ -235,18 +236,15 @@ def _excepthook(exc_type, exc, tb) -> None:
         _ERROR_BOX_OPEN = False
 
 # ---------------------------------------------------------------------------------------------------- theme
-# Premium monochrome look: near-black surfaces, white buttons, San Francisco style type (see FONT_FAMILIES). Every colour is generated from four
+# Premium monochrome look: near-black surfaces, white buttons, Source Sans type (see FONT_FAMILIES). Every colour is generated from four
 # knobs (Settings > Appearance): accent hue / intensity and background hue / tint. At intensity 0 and tint 0 the
 # whole UI is pure neutral black + white; the sliders only add colour on top of that.
-COLOR_DEFAULTS = dict(accent_hue=215, accent_sat=0, bg_hue=230, bg_tint=0)
-# Apple's San Francisco may not be redistributed, so it is used when the computer has it (macOS, or installed from
-# developer.apple.com/fonts). Everywhere else the bundled Inter is used: it was drawn for the same job as SF and is
-# tuned below (tracking and weights) to feel like it.
-FONT_FAMILIES = ["SF Pro Text", "SF Pro Display", ".AppleSystemUIFont", "-apple-system", "Inter", "Helvetica Neue",
-                 "Segoe UI Variable Text", "Segoe UI", "Ubuntu", "Cantarell", "Noto Sans", "Arial"]
-FONT_FAMILIES_DISPLAY = ["SF Pro Display", "SF Pro Text", ".AppleSystemUIFont", "-apple-system", "Inter Display", "Inter",
-                         "Helvetica Neue", "Segoe UI Variable Display", "Segoe UI", "Ubuntu", "Cantarell", "Noto Sans", "Arial"]
-FONT_FILES = ("Inter-Regular.ttf", "Inter-Medium.ttf", "Inter-SemiBold.ttf", "Inter-Bold.ttf")
+COLOR_DEFAULTS = dict(accent_hue=215, accent_sat=70, bg_hue=220, bg_tint=16)
+# Source Sans 3 (bundled, SIL OFL) is used on every system; the rest are fallbacks if the files are missing.
+FONT_FAMILIES = ["Source Sans 3", "Segoe UI", "Helvetica Neue", "Ubuntu", "Cantarell", "Noto Sans", "Arial"]
+FONT_FILES = tuple(f"SourceSans3-{w}.ttf" for w in ("Regular", "Medium", "Semibold", "Bold"))
+# Source Sans has smaller lowercase letters than most interface fonts, so nominal pixel sizes are scaled up.
+FONT_SCALE = 1.08
 
 
 def _hsl(h: float, s: float, l: float) -> str:
@@ -276,18 +274,18 @@ def make_palette(mode: str, accent_hue=215, accent_sat=0, bg_hue=230, bg_tint=0)
         return dict(
             bg=_hsl(bh, s, 0.965), sidebar=_hsl(bh, s, 0.99), surface=_hsl(bh, s, 0.998), surface2=_hsl(bh, s, 0.945),
             surface3=_hsl(bh, s, 0.905), border=_hsl(bh, s, 0.88), text=_hsl(bh, t * 0.2, 0.07),
-            muted=_hsl(bh, t * 0.2, 0.36), faint=_hsl(bh, t * 0.15, 0.55), console=_hsl(bh, s, 0.955),
+            muted=_hsl(bh, t * 0.2, 0.30), faint=_hsl(bh, t * 0.15, 0.40), console=_hsl(bh, s, 0.955),
             accent=accent, accent_hover=_shift(accent, 0.10), accent_press=_shift(accent, 0.20), onaccent="#ffffff",
-            accent2=_hsl(ah + 35, a * 0.8, 0.38) if a else "#737373",
+            accent2=accent,
             green="#16a34a", amber="#b45309", red="#dc2626", blue="#2563eb")
     s = t * 0.55
     accent = _hsl(ah, a * 0.9, 1.0 - 0.36 * a)
     return dict(
-        bg=_hsl(bh, s, 0.040), sidebar=_hsl(bh, s, 0.022), surface=_hsl(bh, s, 0.068), surface2=_hsl(bh, s, 0.105),
-        surface3=_hsl(bh, s, 0.150), border=_hsl(bh, s, 0.140), text=_hsl(bh, t * 0.1, 0.975),
-        muted=_hsl(bh, t * 0.15, 0.64), faint=_hsl(bh, t * 0.12, 0.44), console=_hsl(bh, s, 0.028),
+        bg=_hsl(bh, s, 0.040), sidebar=_hsl(bh, s, 0.030), surface=_hsl(bh, s, 0.085), surface2=_hsl(bh, s, 0.125),
+        surface3=_hsl(bh, s, 0.175), border=_hsl(bh, s, 0.170), text=_hsl(bh, t * 0.1, 0.975),
+        muted=_hsl(bh, t * 0.15, 0.70), faint=_hsl(bh, t * 0.12, 0.60), console=_hsl(bh, s, 0.028),
         accent=accent, accent_hover=_shift(accent, -0.08), accent_press=_shift(accent, -0.18), onaccent="#0a0a0a",
-        accent2=_hsl(ah + 35, a * 0.85, 0.72 - 0.08 * a) if a else "#b8b8b8",
+        accent2=accent,
         green="#4ade80", amber="#fbbf24", red="#f87171", blue="#60a5fa")
 
 
@@ -321,7 +319,7 @@ T = _Theme()
 
 
 def load_fonts() -> None:
-    """Register the bundled Inter files so the look is identical on every machine."""
+    """Register the bundled font files so the look is identical on every machine."""
     for name in FONT_FILES:
         p = asset_path(f"fonts/{name}")
         if p.exists():
@@ -329,13 +327,11 @@ def load_fonts() -> None:
 
 
 def ui_font(px: int, weight: int = 400) -> QFont:
-    """San Francisco style text: SF Pro Display from 20px up, SF Pro Text below, with Apple's optical tracking
-    (a little tighter as the type gets bigger) and a lighter bold, like macOS."""
+    """Interface text. `px` is the nominal size; FONT_SCALE is applied here."""
     f = QFont()
-    f.setFamilies(FONT_FAMILIES_DISPLAY if px >= 20 else FONT_FAMILIES)
-    f.setPixelSize(px)
-    f.setWeight(QFont.Weight(min((400, 500, 600, 700), key=lambda w: abs(w - min(weight, 650 if weight >= 700 else weight)))))
-    f.setLetterSpacing(QFont.AbsoluteSpacing, -0.01 * px if px < 20 else -0.022 * px)
+    f.setFamilies(FONT_FAMILIES)
+    f.setPixelSize(round(px * FONT_SCALE))
+    f.setWeight(QFont.Weight(min((400, 500, 600, 700), key=lambda w: abs(w - weight))))
     f.setStyleStrategy(QFont.PreferAntialias)
     return f
 
@@ -381,61 +377,77 @@ def _assets() -> dict:
     return out
 
 
+def _scale_qss(qss: str) -> str:
+    """Apply FONT_SCALE to every stylesheet text size, leaving the monospace rules alone."""
+    def rule(block: str) -> str:
+        if "monospace" in block or 'role="mono"' in block:
+            return block
+        return re.sub(r"font-size: (\d+)px", lambda m: f"font-size: {round(int(m[1]) * FONT_SCALE)}px", block)
+    return "}".join(rule(b) for b in qss.split("}"))
+
+
 def build_qss() -> str:
     c = T.c
     a = _assets()
     fam = ",".join(f'"{f}"' for f in FONT_FAMILIES)
-    fam_display = ",".join(f'"{f}"' for f in FONT_FAMILIES_DISPLAY)
     rainbow = ",".join(f"stop:{i / 6:.4f} {_hsl(i * 60, 0.85, 0.58)}" for i in range(7))
-    return f"""
+    return _scale_qss(f"""
 * {{ font-family: {fam}; }}
 QWidget {{ color: {c['text']}; }}
 QMainWindow, QDialog, #root, #page {{ background: {c['bg']}; }}
 #sidebar {{ background: {c['sidebar']}; border-right: 1px solid {c['border']}; }}
 QLabel {{ background: transparent; }}
-QLabel#h1 {{ font-family: {fam_display}; font-size: 26px; font-weight: 600; }}
+QLabel#h1 {{ font-size: 26px; font-weight: 600; }}
 QLabel#h2 {{ font-size: 15px; font-weight: 600; }}
 QLabel#muted, QLabel[role="muted"] {{ color: {c['muted']}; }}
 QLabel[role="faint"] {{ color: {c['faint']}; }}
 QLabel[role="mono"] {{ font-family: "Cascadia Mono","Consolas","Menlo","DejaVu Sans Mono",monospace; }}
-QLabel[role="section"] {{ color: {c['faint']}; font-size: 11px; font-weight: 600; }}
-#card {{ background: {c['surface']}; border: 1px solid {c['border']}; border-radius: 14px; }}
-#cardflat {{ background: {c['surface2']}; border: 1px solid {c['border']}; border-radius: 12px; }}
-#hero {{ border: 1px solid {c['border']}; border-radius: 16px;
-        background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 {T.css('accent',0.08)}, stop:0.6 {c['surface']}, stop:1 {T.css('accent2',0.05)}); }}
-#banner {{ border: 1px solid {T.css('amber',0.40)}; border-radius: 12px; background: {T.css('amber',0.08)}; }}
-#bannerinfo {{ border: 1px solid {c['border']}; border-radius: 12px; background: {c['surface2']}; }}
+QLabel[role="section"] {{ color: {c['faint']}; font-size: 12px; font-weight: 600; }}
+#card {{ background: {c['surface']}; border: 1px solid {c['border']}; border-radius: 16px; }}
+#cardflat {{ background: {c['surface2']}; border: 1px solid {c['border']}; border-radius: 16px; }}
+#hero, #strip, #empty {{ border: 1px solid {c['border']}; border-radius: 16px; background: {c['surface']}; }}
+#card, #hero, #strip {{ border-top-color: {c['surface3']}; }}
+#stat {{ background: transparent; border: 1px solid transparent; border-radius: 16px; }}
+#stat[click="true"]:hover {{ background: {c['surface2']}; }}
+#stat:focus {{ border-color: {c['accent']}; }}
+#divider {{ background: {c['border']}; }}
+#emptytitle {{ font-size: 15px; font-weight: 600; }}
+#banner {{ border: 1px solid {T.css('amber',0.40)}; border-radius: 16px; background: {T.css('amber',0.08)}; }}
+#thumbgrid::item {{ padding: 6px; margin: 0; }}
+#navscroll, #navbox {{ background: transparent; }}
+#bannerinfo {{ border: 1px solid {c['border']}; border-radius: 16px; background: {c['surface2']}; }}
 
 QPushButton {{ background: {c['surface2']}; border: 1px solid {c['border']}; border-radius: 10px; padding: 8px 16px;
               font-weight: 600; }}
 QPushButton:hover {{ background: {c['surface3']}; }}
 QPushButton:pressed {{ background: {c['border']}; }}
 QPushButton:disabled {{ color: {c['faint']}; background: {c['surface']}; border-color: {c['border']}; }}
-QPushButton[variant="primary"] {{ color: {c['onaccent']}; border: none; padding: 10px 24px; border-radius: 500px;
+QPushButton[variant="primary"] {{ color: {c['onaccent']}; border: none; padding: 10px 24px; border-radius: 10px;
     font-weight: 600; background: {c['accent']}; }}
 QPushButton[variant="primary"]:hover {{ background: {c['accent_hover']}; }}
 QPushButton[variant="primary"]:pressed {{ background: {c['accent_press']}; }}
 QPushButton[variant="primary"]:disabled {{ background: {c['surface3']}; color: {c['faint']}; }}
-QPushButton[variant="success"] {{ color: #06241a; border: none; border-radius: 500px; font-weight: 600; background: {c['green']}; }}
-QPushButton[variant="success"]:hover {{ background: {_shift(c['green'], -0.06)}; }}
-QPushButton[variant="success"]:disabled {{ background: {c['surface3']}; color: {c['faint']}; }}
 QPushButton[variant="danger"] {{ color: {c['red']}; background: {T.css('red',0.10)}; border: 1px solid {T.css('red',0.35)}; }}
 QPushButton[variant="danger"]:hover {{ background: {T.css('red',0.20)}; }}
 QPushButton[variant="ghost"] {{ background: transparent; border: 1px solid transparent; color: {c['muted']}; }}
 QPushButton[variant="ghost"]:hover {{ background: {c['surface2']}; color: {c['text']}; }}
-QPushButton[variant="chip"] {{ border-radius: 14px; padding: 5px 14px; background: {c['surface2']}; color: {c['muted']}; }}
+QPushButton[variant="chip"] {{ border-radius: 10px; padding: 5px 14px; background: {c['surface2']}; color: {c['muted']}; }}
 QPushButton[variant="chip"]:checked {{ background: {c['accent']}; color: {c['onaccent']}; border-color: {c['accent']}; }}
+QPushButton[variant="chip"]:disabled {{ background: {c['surface']}; color: {c['faint']}; border-color: {c['border']}; }}
+QPushButton:hover {{ border-color: {c['faint']}; }}
+QPushButton:focus {{ border: 1px solid {c['accent']}; }}
+QPushButton[variant="primary"]:focus {{ border: 2px solid {c['text']}; }}
 
-QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {{ background: {c['surface2']}; border: 1px solid {c['border']};
-    border-radius: 9px; padding: 7px 10px; selection-background-color: {c['accent']}; selection-color: {c['onaccent']}; }}
-QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {{ border: 1px solid {c['muted']}; }}
+QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QPlainTextEdit {{ background: {c['surface2']}; border: 1px solid {c['border']};
+    border-radius: 10px; padding: 7px 10px; selection-background-color: {c['accent']}; selection-color: {c['onaccent']}; }}
+QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus, QPlainTextEdit:focus {{ border: 1px solid {c['muted']}; }}
 QComboBox::drop-down {{ border: none; width: 22px; }}
 QComboBox QAbstractItemView {{ background: {c['surface']}; border: 1px solid {c['border']}; selection-background-color: {c['surface3']};
     selection-color: {c['text']}; outline: none; padding: 4px; }}
 QCheckBox, QRadioButton {{ spacing: 9px; }}
-QCheckBox::indicator {{ width: 18px; height: 18px; border-radius: 5px; border: 1px solid {c['faint']}; background: {c['surface2']}; }}
+QCheckBox::indicator {{ width: 18px; height: 18px; border-radius: 6px; border: 1px solid {c['faint']}; background: {c['surface2']}; }}
 QCheckBox::indicator:checked {{ background: {c['accent']}; border-color: {c['accent']}; image: url({a['check']}); }}
-QRadioButton::indicator {{ width: 18px; height: 18px; border-radius: 9px; border: 1px solid {c['faint']}; background: {c['surface2']}; }}
+QRadioButton::indicator {{ width: 18px; height: 18px; border-radius: 10px; border: 1px solid {c['faint']}; background: {c['surface2']}; }}
 QRadioButton::indicator:checked {{ border: none; image: url({a['radio']}); }}
 QSpinBox::up-button, QSpinBox::down-button, QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {{ width: 0; border: none; }}
 
@@ -449,20 +461,20 @@ QSlider#hue::groove:horizontal {{ height: 8px; border-radius: 4px;
 QSlider#hue::sub-page:horizontal {{ background: transparent; }}
 QSlider#hue::handle:horizontal {{ margin: -7px 0; }}
 
-QTableView, QTableWidget, QListWidget {{ background: {c['surface']}; alternate-background-color: {c['surface']};
-    border: 1px solid {c['border']}; border-radius: 12px; gridline-color: transparent; outline: none;
+QTableView, QTableWidget, QListWidget, QTreeWidget {{ background: {c['surface']}; alternate-background-color: {c['surface']};
+    border: 1px solid {c['border']}; border-radius: 16px; gridline-color: transparent; outline: none;
     selection-background-color: {T.css('accent',0.14)}; selection-color: {c['text']}; }}
 QTableView::item, QTableWidget::item {{ padding: 4px 8px; border-bottom: 1px solid {T.css('border',0.55)}; }}
-QListWidget::item {{ padding: 9px 12px; border-radius: 8px; margin: 2px 6px; }}
+QListWidget::item {{ padding: 9px 12px; border-radius: 10px; margin: 2px 6px; }}
 QListWidget::item:selected {{ background: {T.css('accent',0.14)}; }}
 QListWidget::item:hover {{ background: {c['surface2']}; }}
 QHeaderView {{ background: transparent; }}
 QHeaderView::section {{ background: {c['surface']}; color: {c['faint']}; border: none; border-bottom: 1px solid {c['border']};
-    padding: 9px 8px; font-size: 11px; font-weight: 600; }}
+    padding: 9px 8px; font-size: 12px; font-weight: 600; }}
 QTableCornerButton::section {{ background: {c['surface']}; border: none; }}
-QTextEdit#console, QPlainTextEdit#console {{ background: {c['console']}; border: 1px solid {c['border']}; border-radius: 12px;
+QTextEdit#console, QPlainTextEdit#console {{ background: {c['console']}; border: 1px solid {c['border']}; border-radius: 16px;
     padding: 10px; font-family: "Cascadia Mono","Consolas","Menlo","DejaVu Sans Mono",monospace; font-size: 12px; }}
-QTextBrowser {{ background: {c['surface']}; border: 1px solid {c['border']}; border-radius: 12px; padding: 14px; }}
+QTextBrowser {{ background: {c['surface']}; border: 1px solid {c['border']}; border-radius: 16px; padding: 14px; }}
 
 QScrollBar:vertical {{ background: transparent; width: 11px; margin: 2px; }}
 QScrollBar::handle:vertical {{ background: {c['surface3']}; border-radius: 4px; min-height: 36px; }}
@@ -473,14 +485,14 @@ QScrollBar::handle:horizontal:hover {{ background: {c['faint']}; }}
 QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::sub-page {{ background: none; border: none; width: 0; height: 0; }}
 QScrollArea {{ border: none; background: transparent; }}
 QProgressBar {{ background: {c['surface3']}; border: none; border-radius: 4px; max-height: 8px; min-height: 8px; text-align: center; color: transparent; }}
-QProgressBar::chunk {{ border-radius: 4px; background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 {c['accent']}, stop:1 {c['accent2']}); }}
-QToolTip {{ background: {c['surface3']}; color: {c['text']}; border: 1px solid {c['border']}; padding: 6px 8px; border-radius: 6px; }}
-QMenu {{ background: {c['surface']}; border: 1px solid {c['border']}; border-radius: 10px; padding: 6px; }}
-QMenu::item {{ padding: 8px 22px; border-radius: 6px; }}
+QProgressBar::chunk {{ border-radius: 4px; background: {c['accent']}; }}
+QToolTip {{ background: {c['surface3']}; color: {c['text']}; border: 1px solid {c['border']}; padding: 6px 8px; border-radius: 10px; }}
+QMenu {{ background: {c['surface']}; border: 1px solid {c['border']}; border-radius: 16px; padding: 6px; }}
+QMenu::item {{ padding: 8px 22px; border-radius: 10px; }}
 QMenu::item:selected {{ background: {c['surface3']}; }}
 QMenu::separator {{ height: 1px; background: {c['border']}; margin: 5px 8px; }}
-#toast {{ background: {c['surface3']}; border: 1px solid {c['border']}; border-radius: 14px; }}
-"""
+#toast {{ background: {c['surface3']}; border: 1px solid {c['border']}; border-radius: 16px; }}
+""")
 
 
 # ------------------------------------------------------------------------------------------------ vector icons
@@ -519,6 +531,18 @@ def draw_icon(p: QPainter, name: str, rect: QRectF, color, width: float = 1.9) -
     elif name == "review":
         p.drawLine(P(5, 21.5), P(5, 3))
         poly([(5, 4), (19, 4), (15, 9), (19, 14), (5, 14)], close=True)
+    elif name == "calendar":
+        p.drawRoundedRect(QRectF(3.5, 5, 17, 15.5), 2.5, 2.5)
+        p.drawLine(P(3.5, 10), P(20.5, 10))
+        for x in (8, 16):
+            p.drawLine(P(x, 3), P(x, 6.5))
+    elif name == "heatmap":
+        p.setBrush(col)
+        for x, y in ((4, 4), (10, 10), (16, 4), (16, 16)):
+            p.drawRoundedRect(QRectF(x, y, 4, 4), 1, 1)
+        p.setBrush(Qt.NoBrush)
+        for x, y in ((10, 4), (4, 10), (16, 10), (4, 16), (10, 16)):
+            p.drawRoundedRect(QRectF(x, y, 4, 4), 1, 1)
     elif name == "console":
         poly([(4, 7), (10, 12), (4, 17)])
         p.drawLine(P(13, 18), P(20, 18))
@@ -592,6 +616,9 @@ def draw_icon(p: QPainter, name: str, rect: QRectF, color, width: float = 1.9) -
         p.drawLine(P(12, 9.5), P(12, 14.5))
         p.setBrush(col)
         p.drawEllipse(P(12, 17.2), 0.5, 0.5)
+    elif name == "close":
+        p.drawLine(P(6, 6), P(18, 18))
+        p.drawLine(P(18, 6), P(6, 18))
     elif name == "dot":
         p.setBrush(col)
         p.drawEllipse(P(12, 12), 5, 5)
@@ -681,6 +708,7 @@ def button(text: str, variant: str = "", icon: str = "", tip: str = "", min_w: i
     if min_w:
         b.setMinimumWidth(min_w)
     b.setCursor(Qt.PointingHandCursor)
+    b.setFocusPolicy(Qt.TabFocus)                        # focus ring for keyboard users, not after a click
     if variant == "chip" and icon:                      # a selected chip is filled, so its icon must flip colour
         b.toggled.connect(lambda _c, b=b: retheme_button(b))
     return b
@@ -783,7 +811,7 @@ def fmt_hms(secs: int) -> str:
 class CountLabel(QLabel):
     """A number that counts up smoothly whenever its value changes."""
 
-    def __init__(self, size: int = 30):
+    def __init__(self, size: int = 26):
         super().__init__("0")
         self._cur, self._anim, self._fmt = 0.0, None, "{:,}"
         self.setFont(ui_font(size, 700))
@@ -815,7 +843,9 @@ class Pill(QLabel):
     def __init__(self, text: str = "", color: str = "muted", dot: bool = True):
         super().__init__(text)
         self._key, self._dot, self._pulse = color, dot, 0.0
-        self.setFont(ui_font(12, 650))
+        f = ui_font(12, 650)
+        f.setLetterSpacing(QFont.AbsoluteSpacing, 0.4)      # keeps the I of "Idle" clear of the d
+        self.setFont(f)
         self.setAlignment(Qt.AlignCenter)
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._beat)
@@ -898,13 +928,15 @@ class IconBadge(QWidget):
 class StatCard(QFrame):
     def __init__(self, caption: str, icon: str, color: str):
         super().__init__()
-        self.setObjectName("card")
-        self.caption, self.color = label(caption.upper(), "section"), color
-        self.badge = IconBadge(icon, color)
-        self.value = CountLabel(30)
+        self.setObjectName("stat")
+        self.caption, self.color = label(caption, "section"), color
+        self.value = CountLabel(26)
+        mark = QLabel()
+        mark.setPixmap(icon_pixmap(icon, T("faint"), 15))
+        self.mark, self.icon = mark, icon
         self.sub = label("", "muted")
         self.sub.setFont(ui_font(12))
-        top = hbox(self.caption, None, self.badge)
+        top = hbox(mark, self.caption, None, spacing=6)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(18, 16, 18, 16)
         lay.setSpacing(2)
@@ -915,6 +947,9 @@ class StatCard(QFrame):
     def set_value(self, v: int, sub: str = "", animate: bool = True) -> None:
         self.value.set_target(v, animate=animate)
         self.sub.setText(sub)
+        alert = v > 0 and self.color in ("amber", "red")
+        self.value.setStyleSheet(f"color: {T.css(self.color)};" if alert else "")
+        self.mark.setPixmap(icon_pixmap(self.icon, T("faint"), 15))
 
 
 class QuotaRing(QWidget):
@@ -954,12 +989,12 @@ class QuotaRing(QWidget):
             p.setPen(QPen(QBrush(g), thick, Qt.SolidLine, Qt.RoundCap))
             p.drawArc(rect, 90 * 16, -int(360 * 16 * self._shown))
         p.setPen(T("text"))
-        p.setFont(ui_font(28, 700))
+        p.setFont(ui_font(26, 700))
         p.drawText(QRectF(rect.x(), rect.center().y() - 30, rect.width(), 40), Qt.AlignCenter, f"{self.used:,}")
         p.setPen(T("muted"))
         p.setFont(ui_font(12))
         p.drawText(QRectF(rect.x(), rect.center().y() + 8, rect.width(), 20), Qt.AlignCenter, f"of {self.total:,} units today")
-        p.setFont(ui_font(11, 650))
+        p.setFont(ui_font(12, 650))
         p.setPen(T("faint"))
         p.drawText(QRectF(rect.x(), rect.center().y() + 28, rect.width(), 20), Qt.AlignCenter, f"{self.used / self.total:.0%} used")
 
@@ -1040,7 +1075,7 @@ class Histogram(QWidget):
             p.drawText(QRectF(self.rect()), Qt.AlignCenter, "Run a sync to see your timeline")
             return
         top = self._nice(max(ok + add for _y, _m, ok, add in self.months))
-        p.setFont(ui_font(10))
+        p.setFont(ui_font(12))
         for k in range(3):
             y = plot.bottom() - plot.height() * k / 2
             p.setPen(QPen(T("border", 0.9 if k == 0 else 0.5), 1))
@@ -1061,8 +1096,8 @@ class Histogram(QWidget):
             if ok:
                 r = QRectF(x, plot.bottom() - h_ok, bw, h_ok)
                 g = QLinearGradient(r.topLeft(), r.bottomLeft())
-                g.setColorAt(0, T("accent2") if i != self.hover else T("accent2"))
-                g.setColorAt(1, T("accent"))
+                g.setColorAt(0, T("text" if i == self.hover else "muted"))
+                g.setColorAt(1, T("text" if i == self.hover else "muted"))
                 p.setBrush(g)
                 p.setPen(Qt.NoPen)
                 p.drawRoundedRect(r, rad, rad)
@@ -1074,7 +1109,7 @@ class Histogram(QWidget):
         # year ticks
         years = [(i, y_) for i, (y_, m_, _o, _a) in enumerate(self.months) if m_ == 1 or (i == 0 and len(self.months) > 1 and self.months[0][1] <= 8)]
         every = 1 if len(years) <= 9 else 2
-        p.setFont(ui_font(10, 600))
+        p.setFont(ui_font(12, 600))
         for k, (i, y_) in enumerate(years):
             x = plot.left() + i * step
             p.setPen(QPen(T("border"), 1))
@@ -1095,7 +1130,7 @@ class Histogram(QWidget):
             by = max(2, plot.bottom() - plot.height() * (ok + add) / top - h - 10)
             p.setPen(QPen(T("border"), 1))
             p.setBrush(T("surface3"))
-            p.drawRoundedRect(QRectF(bx, by, w, h), 8, 8)
+            p.drawRoundedRect(QRectF(bx, by, w, h), 10, 10)
             for k, s in enumerate(lines):
                 p.setPen(T("text") if k < 2 else T("amber"))
                 p.setFont(ui_font(12, 700 if k == 0 else 500))
@@ -1103,7 +1138,7 @@ class Histogram(QWidget):
 
 
 class NavButton(QAbstractButton):
-    HEIGHT = 48                                           # sidebar buttons: bigger target, bigger icon and text
+    HEIGHT = 41                                           # sidebar buttons: bigger target, bigger icon and text
 
     def __init__(self, icon_name: str, text: str):
         super().__init__()
@@ -1131,12 +1166,12 @@ class NavButton(QAbstractButton):
             g.setColorAt(0, T("accent", 0.13))
             g.setColorAt(1, T("accent", 0.02))
             p.setBrush(g)
-            p.drawRoundedRect(r, 12, 12)
+            p.drawRoundedRect(r, 10, 10)
             p.setBrush(T("accent"))
             p.drawRoundedRect(QRectF(2, r.top() + 10, 3.5, r.height() - 20), 1.75, 1.75)
         elif self.underMouse():
             p.setBrush(T("surface2"))
-            p.drawRoundedRect(r, 12, 12)
+            p.drawRoundedRect(r, 10, 10)
         col = T("text") if self.isChecked() else T("muted")
         draw_icon(p, self.icon_name, QRectF(r.x() + 14, r.center().y() - 11, 22, 22), T("accent2") if self.isChecked() else col)
         p.setPen(col)
@@ -1144,7 +1179,7 @@ class NavButton(QAbstractButton):
         p.drawText(QRectF(r.x() + 50, r.y(), r.width() - 80, r.height()), Qt.AlignVCenter | Qt.AlignLeft, self.text())
         if self.badge:
             txt = str(self.badge) if self.badge < 1000 else f"{self.badge / 1000:.1f}k"
-            p.setFont(ui_font(11, 700))
+            p.setFont(ui_font(12, 700))
             w = QFontMetrics(p.font()).horizontalAdvance(txt) + 14
             br = QRectF(r.right() - w - 10, r.center().y() - 10, w, 20)
             p.setBrush(T(self.badge_key, 0.2))
@@ -1254,7 +1289,7 @@ class CreditsCard(QAbstractButton):
         r = QRectF(self.rect()).adjusted(12, 3, -12, -3)
         p.setPen(QPen(T("border"), 1))
         p.setBrush(T("surface2") if self.underMouse() else T("surface"))
-        p.drawRoundedRect(r, 14, 14)
+        p.drawRoundedRect(r, 10, 10)
         d = 40.0
         av = QRectF(r.x() + 12, r.center().y() - d / 2, d, d)
         path = QPainterPath()
@@ -1272,7 +1307,7 @@ class CreditsCard(QAbstractButton):
             p.setBrush(g)
             p.drawEllipse(av)
             p.setPen(T("onaccent"))
-            p.setFont(ui_font(18, 600))
+            p.setFont(ui_font(20, 600))
             p.drawText(av, Qt.AlignCenter, self.HANDLE[0].upper())
         p.setPen(QPen(T("border"), 1))
         p.setBrush(Qt.NoBrush)
@@ -1280,10 +1315,10 @@ class CreditsCard(QAbstractButton):
         tx = av.right() + 12
         tw = r.right() - tx - 8
         p.setPen(T("faint"))
-        p.setFont(ui_font(11, 500))
+        p.setFont(ui_font(12, 500))
         p.drawText(QRectF(tx, r.center().y() - 19, tw, 16), Qt.AlignVCenter | Qt.AlignLeft, "Built by")
         p.setPen(T("text"))
-        p.setFont(ui_font(14, 600))
+        p.setFont(ui_font(15, 600))
         p.drawText(QRectF(tx, r.center().y() - 3, tw, 20), Qt.AlignVCenter | Qt.AlignLeft, f"@{self.HANDLE}")
 
 
@@ -1304,7 +1339,7 @@ class Toast(QFrame):
         self.msg.setFont(ui_font(12))
         self.act = button("", "ghost")
         self.act.clicked.connect(self._run_action)
-        self.close_btn = button("\u2715", "ghost")
+        self.close_btn = button("", "ghost", "close", "Dismiss")
         self.close_btn.setFixedWidth(30)
         self.close_btn.clicked.connect(self.dismiss)
         text = QVBoxLayout()
@@ -1446,9 +1481,10 @@ DEFAULTS = dict(theme="dark", data_dir=str(DATA_HOME / "data"), secrets_dir=str(
                 playlist_title=engine.DEFAULT_TITLE, playlist_privacy="private", use_playlist="", title_sort="natural",
                 only_privacy=["private", "unlisted", "public"], remove_duplicates=False, write_delay=0.5,
                 daily_quota=engine.DEFAULT_DAILY_QUOTA, open_browser=True, delimiter="comma", verbose=False,
-                confetti=True, onboarded=False, setup_skipped=False,
-                upload_folder="", upload_privacy="private", upload_kids="default", upload_batch=engine.UPLOAD_BATCH_SIZE,
-                upload_daily=engine.UPLOAD_DAILY_LIMIT, upload_pause=int(engine.UPLOAD_BATCH_PAUSE), upload_fix_dates=True,
+                confetti=True, onboarded=False, setup_skipped=False, thumbnail_notice_closed=False,
+                upload_folder="", upload_privacy="private", upload_kids="default", upload_count=engine.UPLOAD_DAILY_LIMIT,
+                upload_description="",
+                upload_daily=engine.UPLOAD_DAILY_LIMIT, upload_from_modified=False, upload_mbps=0, palette=3,
                 **COLOR_DEFAULTS)
 
 
@@ -1458,6 +1494,12 @@ class GuiSettings(dict):
         self.path = path
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
+            if "palette" not in data and data.get("accent_sat") == 0 and data.get("accent_hue", 215) == 215:
+                data.pop("accent_sat")                     # the old gray default, not a choice: take the blue one
+            if data.get("palette", 1) < 3 and data.get("bg_tint") == 0 and data.get("bg_hue", 230) == 230:
+                data.pop("bg_tint")                        # untouched neutral background: take the cool tint
+                data.pop("bg_hue", None)
+            data.pop("palette", None)
             self.update({k: v for k, v in data.items() if k in DEFAULTS})
         except (OSError, ValueError):
             pass
@@ -1498,10 +1540,15 @@ class Snapshot:
             except (OSError, ValueError, AttributeError):
                 self.client_kind = "unreadable"
         self.token_read, self.token_write = st.token_read.exists(), st.token_write.exists()
+        self.signin_warn = {w: (engine.signin_age_warning(engine.signin_age_days(st, w == "write"))
+                                if (self.token_write if w == "write" else self.token_read) else "")
+                            for w in ("read", "write")}              # Google expires Testing-app sign-ins after 7 days
         self.plan = self._json(st.plan)
         self.state = self._json(st.state) or {}
         self.ver = self._json(st.verification)
         self.rows = read_csv_rows(st.proposed)
+        self.stored = read_csv_rows(st.stored_dates)
+        self.videos = {r.get("video_id", ""): r for r in read_csv_rows(st.all_videos)}      # length and thumbnail
         self.review = read_csv_rows(st.review)
         self.overrides = read_csv_rows(st.overrides)
         plan = self.plan or {}
@@ -1517,7 +1564,8 @@ class Snapshot:
         counts, sync = plan.get("counts") or {}, plan.get("sync")
         self.found = counts.get("unique_videos", 0)
         self.classified = counts.get("classified", len(self.entries))
-        self.n_review = counts.get("manual_review", len(self.review))
+        self.n_review_in_playlist = sum(1 for r in self.review if r.get("in_playlist") == "yes")
+        self.n_review = max(0, counts.get("manual_review", len(self.review)) - self.n_review_in_playlist)
         self.remove_dups = bool(plan.get("remove_duplicates"))
         self.duplicates = (sync or {}).get("duplicates", 0)
         self.synced_at = parse_iso(plan.get("created_at", ""))
@@ -1620,7 +1668,7 @@ def suggest_date(hints: str) -> Optional[str]:
             d = dt.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
         except ValueError:
             continue
-        if engine.YOUTUBE_FIRST_UPLOAD <= d <= dt.date.today() + dt.timedelta(days=366):
+        if engine.override_date_in_range(d):
             found.add(d.isoformat())
     return found.pop() if len(found) == 1 else None
 
@@ -1647,6 +1695,40 @@ class StreamToSignal(io.TextIOBase):
         if self._buf.strip():
             self._emit(self._buf.rstrip("\r\n"))
         self._buf = ""
+
+
+@contextlib.contextmanager
+def keep_awake():
+    """Keep the PC from going to sleep while a job runs. Windows: SetThreadExecutionState, which is per thread, so this
+    must be entered AND left in the thread that runs the job (Job.run does). macOS: `caffeinate -i -w <our pid>`.
+    Elsewhere nothing happens. It is always released when the block ends (finished, error or Stop) and a failure to
+    set it up never stops the job."""
+    release = None
+    try:
+        if sys.platform == "win32":
+            import ctypes
+            fn = ctypes.windll.kernel32.SetThreadExecutionState
+            fn.argtypes, fn.restype = [ctypes.c_uint], ctypes.c_uint
+            ES_CONTINUOUS, ES_SYSTEM_REQUIRED = 0x80000000, 0x00000001
+            fn(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)
+            release = lambda: fn(ES_CONTINUOUS)                     # clears the request for this thread
+        elif sys.platform == "darwin":
+            proc = subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())],
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+            def release(_p=proc):
+                _p.terminate()
+                _p.wait(timeout=3)
+    except Exception:                                               # no caffeinate, no ctypes...: just carry on
+        release = None
+    try:
+        yield
+    finally:
+        if release is not None:
+            try:
+                release()
+            except Exception:
+                pass
 
 
 class Job(QThread):
@@ -1704,7 +1786,7 @@ class Job(QThread):
         engine.connect = guarded_connect
         stream = StreamToSignal(self.line.emit)
         try:
-            with contextlib.redirect_stdout(stream), contextlib.redirect_stderr(stream):
+            with keep_awake(), contextlib.redirect_stdout(stream), contextlib.redirect_stderr(stream):
                 try:
                     code = engine.main(self.argv)
                 except SystemExit as exc:
@@ -1740,7 +1822,7 @@ def colorize(line: str) -> str:
 # =============================================================================================== pages (1/2)
 from PySide6.QtWidgets import QStyle, QStyleOptionViewItem  # noqa: E402
 
-STOP_TEXT = {"complete": ("Completed", "green"), "limit": ("Reached your limit", "blue"),
+STOP_TEXT = {"complete": ("Completed", "green"), "limit": ("Reached your limit", "amber"),
              "quota": ("Daily quota reached", "amber"), "max_units": ("Unit cap reached", "amber"),
              "manual_sort": ("Needs Manual sort", "red"), "mismatch": ("Stopped: mismatch", "red"),
              "unexpected_position": ("Stopped: unexpected position", "red"), "api_trouble": ("YouTube trouble", "amber"),
@@ -1764,19 +1846,18 @@ class Page(QWidget):
         pass
 
     @staticmethod
-    def header(title: str, subtitle: str = "", *right) -> QHBoxLayout:
-        t = label(title, obj="h1")
-        s = label(subtitle, "muted")
-        col = QVBoxLayout()
-        col.setSpacing(2)
-        col.addWidget(t)
-        if subtitle:
-            col.addWidget(s)
-        row = QHBoxLayout()
-        row.addLayout(col, 1)
-        for w in right:
-            row.addWidget(w, 0, Qt.AlignVCenter)
-        return row
+    def header(title: str, subtitle: str = "", *right) -> QVBoxLayout:
+        """Title block at a fixed height, then an optional toolbar row: the same on every page."""
+        head = QWidget()
+        head.setFixedHeight(56)
+        col = vbox(label(title, obj="h1"), label(subtitle, "muted"), None, spacing=2)
+        head.setLayout(col)
+        out = QVBoxLayout()
+        out.setSpacing(16)
+        out.addWidget(head)
+        if right:
+            out.addLayout(hbox(*right, None, spacing=8))
+        return out
 
     @staticmethod
     def scrolling(inner: QWidget) -> QScrollArea:
@@ -1794,10 +1875,91 @@ class ClickCard(StatCard):
     def __init__(self, *a):
         super().__init__(*a)
         self.setCursor(Qt.PointingHandCursor)
+        self.setProperty("click", "true")
+        self.setAttribute(Qt.WA_Hover, True)
+        self.setFocusPolicy(Qt.TabFocus)
+
+    def keyPressEvent(self, e) -> None:
+        if e.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space):
+            self.clicked.emit()
+        else:
+            super().keyPressEvent(e)
 
     def mouseReleaseEvent(self, e) -> None:
         if e.button() == Qt.LeftButton and self.rect().contains(e.position().toPoint()):
             self.clicked.emit()
+
+
+def stat_strip(*stats) -> QFrame:
+    """Several figures in one card, side by side."""
+    row = QHBoxLayout()
+    row.setSpacing(0)
+    for i, stat in enumerate(stats):
+        if i:
+            line = QFrame()
+            line.setObjectName("divider")
+            line.setFixedWidth(1)
+            row.addWidget(line)
+        row.addWidget(stat, 1)
+    f = card(row, "strip", (4, 4, 4, 4))
+    return f
+
+
+class EmptyState(QFrame):
+    """Icon, heading, one line of help and, optionally, a button."""
+
+    def __init__(self, icon: str, title: str, text: str = "", action: Optional[QPushButton] = None):
+        super().__init__()
+        self.setObjectName("empty")
+        self.icon, self.mark = icon, QLabel()
+        self.line = label(text, "muted", wrap=True)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(32, 32, 32, 32)
+        lay.setSpacing(8)
+        lay.addStretch()
+        for w in (self.mark, label(title, obj="emptytitle"), self.line):
+            w.setAlignment(Qt.AlignCenter)
+            lay.addWidget(w)
+        if action:
+            lay.addSpacing(8)
+            lay.addWidget(action, 0, Qt.AlignHCenter)
+        lay.addStretch()
+        self.retheme()
+
+    def retheme(self) -> None:
+        self.mark.setPixmap(icon_pixmap(self.icon, T("faint"), 40))
+
+    def setText(self, text: str) -> None:
+        self.line.setText(text)
+
+    def showEvent(self, e) -> None:
+        self.retheme()
+        super().showEvent(e)
+
+
+class RowHover(QStyledItemDelegate):
+    """Lights up the whole row under the pointer."""
+
+    def __init__(self, view):
+        super().__init__(view)
+        self.row, self.view = -1, view
+        view.setMouseTracking(True)
+        view.entered.connect(lambda i: self._set(i.row()))
+        view.viewport().installEventFilter(self)
+
+    def _set(self, row: int) -> None:
+        self.row = row
+        self.view.viewport().update()
+
+    def eventFilter(self, obj, e) -> bool:
+        if e.type() == QEvent.Leave:
+            self._set(-1)
+        return False
+
+    def paint(self, p, opt, idx) -> None:
+        if idx.row() == self.row:
+            p.fillRect(opt.rect, T("surface2"))
+        super().paint(p, opt, idx)
 
 
 # ------------------------------------------------------------------------------------------------ dashboard
@@ -1805,12 +1967,12 @@ class DashboardPage(Page):
     def __init__(self, win):
         super().__init__(win)
         # hero
-        self.channel = label("Your channel", obj="h1")
+        self.channel = label("Your channel", obj="h2")
         self.status = Pill("Not scanned yet", "muted")
         self.priv = Pill("private", "accent2", dot=False)
         self.meta = label("", "muted")
         self.hint = label("", "muted", wrap=True)
-        self.hint.setFont(ui_font(14))
+        self.hint.setFont(ui_font(15))
         self.open_pl = button("Open playlist", "ghost", "external", "Open the archive playlist on YouTube")
         self.open_pl.clicked.connect(self._open_playlist)
         self.copy_plan = button("Copy plan ID", "ghost", "copy", "Copy the approval code of the current plan")
@@ -1818,10 +1980,13 @@ class DashboardPage(Page):
         pills = hbox(self.status, self.priv, self.meta, None, spacing=10)
         hero_l = QVBoxLayout()
         hero_l.setSpacing(8)
-        hero_l.addWidget(label("CHANNEL", "section"))
         hero_l.addWidget(self.channel)
         hero_l.addLayout(pills)
-        hero_l.addWidget(self.hint)
+        self._next = None
+        self.next_btn = button("", "primary")
+        self.next_btn.clicked.connect(lambda: self._next() if self._next else None)
+        hero_l.addLayout(hbox(self.hint, self.next_btn, spacing=14))
+        hero_l.itemAt(hero_l.count() - 1).layout().setStretch(0, 1)
         side = QVBoxLayout()
         side.addWidget(self.open_pl)
         side.addWidget(self.copy_plan)
@@ -1837,7 +2002,7 @@ class DashboardPage(Page):
         bl = QHBoxLayout(self.banner)
         bl.setContentsMargins(18, 12, 14, 12)
         bl.addWidget(label("Google credentials are missing. Drop your client_secret.json onto this window, or open Setup for the 2-minute guide.", wrap=True), 1)
-        b = button("Open Setup", "primary")
+        b = button("Open Setup")
         b.clicked.connect(lambda: win.goto("setup"))
         bl.addWidget(b)
 
@@ -1852,11 +2017,11 @@ class DashboardPage(Page):
         self.c_wait.clicked.connect(lambda: win.goto("playlist", "add"))
         self.c_rev.clicked.connect(lambda: win.goto("review"))
         self.c_found.clicked.connect(lambda: win.goto("reports"))
-        stats = hbox(self.c_found, self.c_dated, self.c_in, self.c_wait, self.c_rev, spacing=14)
+        stats = stat_strip(self.c_found, self.c_dated, self.c_in, self.c_wait, self.c_rev)
 
         # timeline + quota
         self.hist = Histogram()
-        legend = hbox(self._legend("accent", "In playlist"), self._legend("amber", "Waiting to be added"), None, spacing=16)
+        legend = hbox(self._legend("muted", "In playlist"), self._legend("amber", "Waiting to be added"), None, spacing=16)
         tl = QVBoxLayout()
         tl.addLayout(hbox(label("Your timeline", obj="h2"), None, label("videos per month, by title date", "muted")))
         tl.addWidget(self.hist, 1)
@@ -1871,7 +2036,7 @@ class DashboardPage(Page):
         ql.addWidget(self.ring, 1)
         ql.addWidget(self.reset)
         note = label("Counts what this tool used today. YouTube allows 10,000 units a day; each add or move costs 50.", "faint", wrap=True)
-        note.setFont(ui_font(11))
+        note.setFont(ui_font(12))
         ql.addWidget(note)
         self.quota_card = card(ql)
         self.quota_card.setFixedWidth(290)
@@ -1879,18 +2044,20 @@ class DashboardPage(Page):
         mid.setStretch(0, 1)
 
         # actions
-        self.b_sync = button("Sync  \u00b7  dry run", "primary", "sync", "Read your channel and the playlist. Changes nothing on YouTube.  (Ctrl+R)")
-        self.b_apply = button("Apply plan\u2026", "success", "bolt", "Review and approve the plan, then write it to YouTube")
+        self.b_sync = button("Sync  \u00b7  dry run", "", "sync", "Read your channel and the playlist. Changes nothing on YouTube.  (Ctrl+R)")
+        self.b_apply = button("Apply plan\u2026", "", "bolt", "Review and approve the plan, then write it to YouTube")
         self.b_verify = button("Verify playlist", "", "shield", "Read-only check of the live playlist against the plan")
         self.b_sync.clicked.connect(win.start_sync)
         self.b_apply.clicked.connect(win.start_apply)
         self.b_verify.clicked.connect(win.start_verify)
         for b_ in (self.b_sync, self.b_apply, self.b_verify):
             b_.setMinimumHeight(40)
-        self.actions = card(hbox(self.b_sync, self.b_apply, self.b_verify, None, spacing=12), margins=(20, 16, 20, 16))
+        self.actions = QWidget()
+        self.actions.setLayout(hbox(self.b_sync, self.b_apply, self.b_verify, None, spacing=8))
 
         # runs
         self.runs = QTableWidget(0, 6)
+        self.runs.setItemDelegate(RowHover(self.runs))
         self.runs.setHorizontalHeaderLabels(["STARTED", "RESULT", "ADDED", "MOVED", "FAILED", "QUOTA UNITS"])
         self.runs.verticalHeader().setVisible(False)
         self.runs.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -1907,14 +2074,14 @@ class DashboardPage(Page):
 
         inner = QWidget()
         lay = QVBoxLayout(inner)
-        lay.setContentsMargins(30, 26, 30, 30)
+        lay.setContentsMargins(32, 24, 32, 24)
         lay.setSpacing(16)
         lay.addLayout(self.header("Dashboard", "Everything about your chronological archive, at a glance"))
+        lay.addWidget(self.actions)
         lay.addWidget(self.banner)
         lay.addWidget(self.hero)
-        lay.addLayout(stats)
+        lay.addWidget(stats)
         lay.addLayout(mid)
-        lay.addWidget(self.actions)
         lay.addWidget(self.runs_card)
         lay.addStretch()
         outer = QVBoxLayout(self)
@@ -1955,8 +2122,24 @@ class DashboardPage(Page):
             return f"Every dated video is in place. {s.n_review} video{'s' if s.n_review != 1 else ''} have no usable date \u2014 open Review to fix them."
         return "All caught up. After your next upload, press Sync."
 
+    def next_action(self, s: Snapshot) -> Optional[tuple]:
+        """(button text, what it does) for the step next_step() describes."""
+        if not s.client_ok:
+            return "Open Setup", lambda: self.win.goto("setup")
+        if not s.plan:
+            return "Sync now", self.win.start_sync
+        if s.waiting:
+            return "See the plan", lambda: self.win.goto("playlist", "add" if s.to_add else "move" if s.to_move else "")
+        if s.n_review:
+            return f"Review {s.n_review} video{'s' if s.n_review != 1 else ''}", lambda: self.win.goto("review")
+        return None
+
     def refresh(self, s: Snapshot) -> None:
         self.snap = s
+        step = self.next_action(s)
+        self._next = step[1] if step else None
+        self.next_btn.setVisible(bool(step))
+        self.next_btn.setText(step[0] if step else "")
         first = self.c_found.value.text() == "0"
         self.channel.setText(s.channel or "Your channel")
         self.status.set(*s.status)
@@ -2046,7 +2229,7 @@ class RowsModel(QAbstractTableModel):
         if role == Qt.ForegroundRole and key in ("position", "current_position", "video_id", "title_date"):
             return QBrush(T("muted"))
         if role == Qt.ToolTipRole and key == "title":
-            return (val + ("\n\u26a0 " + row["warning"] if row.get("warning") else "")) or None
+            return (val + ("\nWarning: " + row["warning"] if row.get("warning") else "")) or None
         if role == Qt.FontRole and key in ("video_id", "title_date"):
             return mono_font(12)
         if role == Qt.UserRole:
@@ -2068,19 +2251,19 @@ class RowsFilter(QSortFilterProxyModel):
         self.invalidateFilter()
 
     def filterAcceptsRow(self, row: int, parent) -> bool:
-        r = self.sourceModel().rows[row]
-        if self.action and r.get("action") != self.action:
-            return False
-        if self.text:
-            hay = f"{r.get('title_date','')} {r.get('title','')} {r.get('video_id','')} {r.get('position','')}".lower()
-            return all(part in hay for part in self.text.split())
-        return True
+        return engine.row_matches(self.sourceModel().rows[row], self.text, self.action)
 
 
 class ActionDelegate(QStyledItemDelegate):
-    NAMES = {"ok": ("in order", "green"), "add": ("to add", "amber"), "move": ("to move", "blue")}
+    NAMES = {"ok": ("in order", "green"), "add": ("to add", "amber"), "move": ("to move", "muted")}
+
+    def __init__(self, hover):
+        super().__init__(hover.view)
+        self.hover = hover
 
     def paint(self, p, opt, idx) -> None:
+        if idx.row() == self.hover.row:
+            p.fillRect(opt.rect, T("surface2"))
         o = QStyleOptionViewItem(opt)
         self.initStyleOption(o, idx)
         value, o.text = idx.data(Qt.DisplayRole), ""
@@ -2088,7 +2271,7 @@ class ActionDelegate(QStyledItemDelegate):
         text, key = self.NAMES.get(value, (value, "muted"))
         p.save()
         p.setRenderHint(QPainter.Antialiasing)
-        p.setFont(ui_font(11, 700))
+        p.setFont(ui_font(12, 700))
         w = QFontMetrics(p.font()).horizontalAdvance(text) + 18
         r = QRectF(opt.rect.x() + 6, opt.rect.center().y() - 10, w, 20)
         p.setPen(Qt.NoPen)
@@ -2113,7 +2296,7 @@ class PlaylistPage(Page):
         grp = QButtonGroup(self)
         chip_row = QHBoxLayout()
         chip_row.setSpacing(8)
-        for key, text in (("", "All"), ("add", "To add"), ("move", "To move"), ("ok", "In order")):
+        for key, text in (("", "All"), ("add", "To add"), ("move", "To move"), ("ok", "In order"), ("warn", "Warnings")):
             b = button(text, "chip")
             b.setCheckable(True)
             b.setChecked(key == "")
@@ -2122,10 +2305,15 @@ class PlaylistPage(Page):
             self.chips[key] = b
             chip_row.addWidget(b)
         chip_row.addStretch()
+        chip_row.addWidget(self.search)
         self.count = label("", "muted")
+        to_dash = button("Go to Dashboard", "primary")
+        to_dash.clicked.connect(lambda: win.goto("dashboard"))
         self.table = QTableView()
         self.table.setModel(self.proxy)
-        self.table.setItemDelegateForColumn(4, ActionDelegate(self.table))
+        hover = RowHover(self.table)
+        self.table.setItemDelegate(hover)
+        self.table.setItemDelegateForColumn(4, ActionDelegate(hover))
         self.table.setSortingEnabled(True)
         self.table.sortByColumn(0, Qt.AscendingOrder)
         self.table.verticalHeader().setVisible(False)
@@ -2147,12 +2335,11 @@ class PlaylistPage(Page):
         h.setSectionResizeMode(5, QHeaderView.Fixed)
         for col, w in enumerate((70, 112, 100, 76, 110, 130)):
             self.table.setColumnWidth(col, w)
-        self.empty = label("Nothing to show yet \u2014 run a Sync from the Dashboard.", "muted")
-        self.empty.setAlignment(Qt.AlignCenter)
+        self.empty = EmptyState("playlist", "No playlist yet", "Run a Sync from the Dashboard to see the order here.", to_dash)
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(30, 26, 30, 22)
-        lay.setSpacing(14)
-        lay.addLayout(self.header("Playlist order", "Where every video belongs, oldest title date first.  Double-click a row to open it on YouTube.", self.search))
+        lay.setContentsMargins(32, 24, 32, 24)
+        lay.setSpacing(16)
+        lay.addLayout(self.header("Playlist order", "Where every video belongs, oldest title date first.  Double-click a row to open it on YouTube."))
         lay.addLayout(chip_row)
         lay.addWidget(self.table, 1)
         lay.addWidget(self.empty, 1)
@@ -2173,6 +2360,7 @@ class PlaylistPage(Page):
         self.chips[""].setText(f"All  {len(rows)}")
         for key, text in (("add", "To add"), ("move", "To move"), ("ok", "In order")):
             self.chips[key].setText(f"{text}  {sum(1 for r in rows if r.get('action') == key)}")
+        self.chips["warn"].setText(f"Warnings  {sum(1 for r in rows if (r.get('warning') or '').strip())}")
         self.empty.setVisible(not rows)
         self.table.setVisible(bool(rows))
         self._count()
@@ -2201,6 +2389,619 @@ class PlaylistPage(Page):
         m.exec(self.table.viewport().mapToGlobal(pos))
 
 
+class ThumbnailLoader(QObject):
+    """Fetches thumbnails from YouTube's image server in a few background threads and keeps them in data/thumbnails/."""
+    loaded = Signal(str, bytes)                             # empty bytes: there is no picture to be had
+
+    def __init__(self):
+        super().__init__()
+        self.jobs: queue.Queue = queue.Queue()
+        self.asked: set = set()
+        for _ in range(4):
+            threading.Thread(target=self._work, daemon=True).start()
+
+    def get(self, video_id: str, url: str, folder: Path) -> None:
+        if video_id not in self.asked and re.fullmatch(r"[A-Za-z0-9_-]+", video_id):
+            self.asked.add(video_id)
+            self.jobs.put((video_id, url, folder / f"{video_id}.jpg"))
+
+    def _work(self) -> None:
+        import urllib.request
+        while True:
+            video_id, url, path = self.jobs.get()
+            try:
+                if path.is_file():
+                    data = path.read_bytes()
+                else:
+                    with urllib.request.urlopen(url, timeout=15, context=updater._ssl_context()) as resp:
+                        data = resp.read(2_000_000)
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(data)
+                self.loaded.emit(video_id, data)
+            except Exception:                                  # offline or refused: asked again on a later visit
+                self.asked.discard(video_id)
+                self.loaded.emit(video_id, b"")
+
+
+class ExplorerItem(QTreeWidgetItem):
+    """A year folder or a video. Folders stay newest first; clicking a column header sorts the videos inside them."""
+
+    def __init__(self, texts: list, keys: Optional[tuple] = None, year: str = ""):
+        super().__init__(texts)
+        self.keys, self.year = keys, year
+
+    def __lt__(self, other) -> bool:
+        if self.keys is None:
+            descending = self.treeWidget().header().sortIndicatorOrder() == Qt.DescendingOrder
+            return self.year < other.year if descending else self.year > other.year
+        col = self.treeWidget().sortColumn()
+        return (self.keys[col], self.keys[1]) < (other.keys[col], other.keys[1])
+
+
+def length_text(seconds: int) -> str:
+    if not seconds:
+        return "\u2013"
+    h, rest = divmod(seconds, 3600)
+    m, s = divmod(rest, 60)
+    return f"{h}:{m:02}:{s:02}" if h else f"{m}:{s:02}"
+
+
+class OnThisDayPage(Page):
+    """Today's date in earlier years, the whole archive, or one picked day: as a thumbnail grid or a list."""
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.rows, self.videos, self.folder = [], {}, DATA_HOME / "data" / "thumbnails"
+        self.day: Optional[dt.date] = None                  # a day picked on the Coverage page
+        self.items, self.tiles, self.icons = {}, {}, {}
+        self.failed: set = set()
+        self.found: list = []                               # [(year, rows)] currently shown
+        self.loader = ThumbnailLoader()
+        self.loader.loaded.connect(self._thumbnail)
+
+        self.day_chip, self.all_chip = button("On this day", "chip"), button("All videos", "chip")
+        self.pick_chip = button("", "chip")
+        self.date_chip, self.long_chip = button("By date", "chip"), button("Longest first", "chip")
+        self.grid_chip, self.list_chip = button("Grid", "chip"), button("List", "chip")
+        self.groups = []
+        for chips in ((self.day_chip, self.all_chip, self.pick_chip), (self.date_chip, self.long_chip),
+                      (self.grid_chip, self.list_chip)):
+            grp = QButtonGroup(self)
+            self.groups.append(grp)
+            for c in chips:
+                c.setCheckable(True)
+                grp.addButton(c)
+        self.day_chip.setChecked(True)
+        self.date_chip.setChecked(True)
+        self.grid_chip.setChecked(True)
+        self.pick_chip.hide()
+        self.year = QComboBox()
+        self.year.addItem("All years", "")
+        self.year.setMinimumWidth(130)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Search title or date\u2026")
+        self.search.setClearButtonEnabled(True)
+        self.search.setMinimumWidth(240)
+        self.search_wait = QTimer(self)                     # refill after typing pauses, not on every letter
+        self.search_wait.setSingleShot(True)
+        self.search_wait.setInterval(200)
+        self.search_wait.timeout.connect(self._fill)
+        self.search.textChanged.connect(lambda _t: self.search_wait.start())
+
+        self.tree = QTreeWidget()
+        self.tree.setHeaderLabels(["Name", "Date", "Length"])
+        self.tree.setIconSize(QSize(128, 72))
+        self.tree.setSortingEnabled(True)
+        self.tree.sortByColumn(1, Qt.AscendingOrder)
+        self.tree.headerItem().setData(2, Qt.InitialSortOrderRole, Qt.DescendingOrder)     # first click: longest
+        h = self.tree.header()
+        h.setStretchLastSection(False)
+        h.setSectionResizeMode(0, QHeaderView.Stretch)
+        for col in (1, 2):
+            h.setSectionResizeMode(col, QHeaderView.Fixed)
+            self.tree.setColumnWidth(col, 110)
+        h.sortIndicatorChanged.connect(self._sorted)
+        self.tree.itemDoubleClicked.connect(
+            lambda it, _c: open_url(it.data(0, Qt.UserRole)) if it.data(0, Qt.UserRole) else None)
+
+        self.grid = QListWidget()
+        self.grid.setObjectName("thumbgrid")
+        self.grid.setViewMode(QListWidget.IconMode)
+        self.grid.setResizeMode(QListWidget.Adjust)
+        self.grid.setMovement(QListWidget.Static)
+        self.grid.setIconSize(QSize(224, 126))
+        self.grid.setGridSize(QSize(248, 194))
+        self.grid.setWordWrap(True)
+        self.grid.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+        self.grid.itemDoubleClicked.connect(
+            lambda it: open_url(it.data(Qt.UserRole)) if it.data(Qt.UserRole) else None)
+
+        for chip in (self.day_chip, self.all_chip, self.pick_chip, self.grid_chip, self.list_chip):
+            chip.clicked.connect(lambda _c=False: self._fill())
+        self.year.currentIndexChanged.connect(lambda _i: self._fill())
+        self.date_chip.clicked.connect(lambda: self.tree.sortByColumn(1, Qt.AscendingOrder))
+        self.long_chip.clicked.connect(lambda: self.tree.sortByColumn(2, Qt.DescendingOrder))
+
+        self.empty = EmptyState("calendar", "No videos to show")
+        self.count, self.progress = label("", "muted"), label("", "muted")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(32, 24, 32, 24)
+        lay.setSpacing(16)
+        lay.addLayout(self.header("On this day", "Double-click a video to open it on YouTube.", self.search, self.year))
+        self.notice = QFrame()                              # shown until the person closes it, then never again
+        self.notice.setObjectName("bannerinfo")
+        self.notice_close = button("", "chip")
+        self.notice_close.clicked.connect(self._close_notice)
+        notice_row = QHBoxLayout(self.notice)
+        notice_row.setContentsMargins(18, 10, 12, 10)
+        warn = QLabel()
+        warn.setPixmap(icon_pixmap("warn", T("amber"), 18))
+        notice_row.addWidget(warn)
+        notice_row.addWidget(label("If you have a lot of videos, thumbnails will take some time to load from "
+                                   "YouTube.", wrap=True), 1)
+        notice_row.addWidget(self.notice_close)
+        self.notice.hide()                                  # only in "All videos", see _show_notice
+        self.notice_wait = 3                                # seconds on this page before it can be closed
+        self.notice_timer = QTimer(self)
+        self.notice_timer.setInterval(1000)
+        self.notice_timer.timeout.connect(self._tick_notice)
+        self._update_notice()
+        lay.addWidget(self.notice)
+        lay.addLayout(hbox(self.day_chip, self.all_chip, self.pick_chip, None, self.date_chip, self.long_chip,
+                           self.grid_chip, self.list_chip, spacing=8))
+        lay.addWidget(self.grid, 1)
+        lay.addWidget(self.tree, 1)
+        lay.addWidget(self.empty, 1)
+        lay.addLayout(hbox(self.count, None, self.progress))
+
+    def refresh(self, s: Snapshot) -> None:
+        self.rows, self.videos, self.folder = s.rows, s.videos, s.st.data_dir / "thumbnails"
+        self._fill()
+
+    def retheme(self) -> None:
+        self._fill()                                        # the placeholders use theme colours
+
+    def show_day(self, day: dt.date) -> None:
+        """Called from the Coverage page: show just this date."""
+        self.day = day
+        self.pick_chip.setText(f"{day.day} {day:%b %Y}")
+        self.pick_chip.show()
+        self.pick_chip.setChecked(True)
+        self.search.clear()
+        self.search_wait.stop()
+        self.year.setCurrentIndex(0)
+        self._fill()
+
+    def showEvent(self, e) -> None:
+        super().showEvent(e)
+        self._fill()                                       # the date may have changed; thumbnails load once visible
+
+    def hideEvent(self, e) -> None:
+        super().hideEvent(e)
+        self.notice_timer.stop()
+
+    def _show_notice(self) -> None:
+        """The thumbnail warning belongs to "All videos"; its 3 s countdown only runs while it is on screen."""
+        wanted = self.all_chip.isChecked() and not self.win.gs["thumbnail_notice_closed"]
+        self.notice.setVisible(wanted)
+        if wanted and self.isVisible() and self.notice_wait:
+            if not self.notice_timer.isActive():
+                self.notice_timer.start()
+        else:
+            self.notice_timer.stop()
+
+    def _tick_notice(self) -> None:
+        self.notice_wait -= 1
+        if not self.notice_wait:
+            self.notice_timer.stop()
+        self._update_notice()
+
+    def _update_notice(self) -> None:
+        self.notice_close.setEnabled(not self.notice_wait)
+        self.notice_close.setText(f"Close ({self.notice_wait})" if self.notice_wait else "Close")
+
+    def _close_notice(self) -> None:
+        self.notice.hide()
+        self.win.gs["thumbnail_notice_closed"] = True
+        self.win.gs.save()
+
+    @staticmethod
+    def _placeholder(text: str) -> QIcon:
+        pm = QPixmap(320, 180)
+        pm.fill(T("surface2"))
+        p = QPainter(pm)
+        p.setPen(T("faint"))
+        p.setFont(ui_font(20, 600))
+        p.drawText(pm.rect(), Qt.AlignCenter, text)
+        p.end()
+        return QIcon(pm)
+
+    def _icon(self, video_id: str) -> QIcon:
+        if video_id in self.icons:
+            return self.icons[video_id]
+        return self._no_picture if video_id in self.failed else self._loading
+
+    def _fill(self) -> None:
+        today = dt.date.today()
+        self.day_chip.setText(f"On this day  ({today.day} {today:%B})")
+        self._show_notice()
+        self._loading, self._no_picture = self._placeholder("Loading\u2026"), self._placeholder("No picture")
+        if self.pick_chip.isChecked() and self.day:
+            rows = engine.videos_by_day(self.rows).get(self.day, [])
+        elif self.all_chip.isChecked():
+            rows = [r for r in self.rows if DATE_OK.match(r.get("title_date", ""))]
+        else:
+            rows = engine.on_this_day(self.rows, today)
+        text = self.search.text().strip().lower()
+        if text:
+            rows = [r for r in rows if engine.row_matches(r, text)]
+
+        wanted = self.year.currentData()
+        years = sorted({r["title_date"][:4] for r in rows}, reverse=True)
+        self.year.blockSignals(True)
+        self.year.clear()
+        self.year.addItem("All years", "")
+        for y in years:
+            self.year.addItem(y, y)
+        self.year.setCurrentIndex(max(0, self.year.findData(wanted)))
+        self.year.blockSignals(False)
+        wanted = self.year.currentData()
+        self.found = [(y, [r for r in rows if r["title_date"][:4] == y]) for y in years if not wanted or y == wanted]
+        shown = sum(len(inside) for _y, inside in self.found)
+
+        self.tree.setSortingEnabled(False)
+        self.tree.clear()
+        self.items = {}
+        for y, inside in self.found:
+            ago = today.year - int(y)
+            note = "this year" if ago == 0 else f"{ago} year{'s' if ago != 1 else ''} ago" if ago > 0 else ""
+            head = ExplorerItem([f"{y}   {note}   ({len(inside):,})", "", ""], year=y)
+            head.setIcon(0, make_icon("folder", T.c["muted"], 20))
+            head.setFont(0, ui_font(15, 700))
+            self.tree.addTopLevelItem(head)
+            for r in inside:
+                vid, title, seconds = self._facts(r)
+                it = ExplorerItem([title, r["title_date"], length_text(seconds)],
+                                  (engine.natural_key(title), r["title_date"], seconds))
+                it.setData(0, Qt.UserRole, r.get("url", ""))
+                it.setIcon(0, self._icon(vid))
+                head.addChild(it)
+                self.items[vid] = it
+        self.tree.setSortingEnabled(True)
+        self.tree.expandAll()
+        self._fill_grid()
+
+        if self.isVisible():                                # pictures are only fetched once the page is looked at
+            for _y, inside in self.found:
+                for r in inside:
+                    vid = r.get("video_id", "")
+                    if vid not in self.icons:
+                        url = engine.thumbnail_url(vid, self.videos.get(vid, {}).get("thumbnail", ""))
+                        self.failed.discard(vid)
+                        self.loader.get(vid, url, self.folder)
+
+        if not self.rows:
+            nothing = "Nothing to show yet \u2014 run a Sync from the Dashboard."
+        elif text:
+            nothing = "No video here matches your search."
+        elif self.day_chip.isChecked():
+            nothing = f"No videos from {today.day} {today:%B} in earlier years.  Try \u201cAll videos\u201d."
+        else:
+            nothing = "No videos to show."
+        self.empty.setText(nothing)
+        self.empty.setVisible(not shown)
+        self.grid.setVisible(bool(shown) and self.grid_chip.isChecked())
+        self.tree.setVisible(bool(shown) and self.list_chip.isChecked())
+        self.count.setText(f"{shown:,} video{'s' if shown != 1 else ''}" if shown else "")
+        self._count_pictures()
+
+    def _facts(self, r: dict) -> tuple:
+        vid = r.get("video_id", "")
+        return vid, r.get("title") or vid, engine.duration_seconds(self.videos.get(vid, {}).get("duration", ""))
+
+    def _fill_grid(self) -> None:
+        """Newest year first; inside a year, the same order as the list."""
+        longest = self.tree.sortColumn() == 2
+        column, reverse = self.tree.sortColumn(), self.tree.header().sortIndicatorOrder() == Qt.DescendingOrder
+        self.grid.clear()
+        self.tiles = {}
+        for _y, inside in self.found:
+            def key(r):
+                _vid, title, seconds = self._facts(r)
+                return (engine.natural_key(title), r["title_date"], seconds)[column], r["title_date"]
+            for r in sorted(inside, key=key, reverse=reverse):
+                vid, title, seconds = self._facts(r)
+                short = title if len(title) <= 34 else title[:33] + "\u2026"
+                extra = f"  \u00b7  {length_text(seconds)}" if longest or seconds else ""
+                it = QListWidgetItem(self._icon(vid), f"{short}\n{r['title_date']}{extra}")
+                it.setToolTip(title)
+                it.setData(Qt.UserRole, r.get("url", ""))
+                self.grid.addItem(it)
+                self.tiles[vid] = it
+
+    def _sorted(self, column: int, _order) -> None:
+        (self.long_chip if column == 2 else self.date_chip).setChecked(True)
+        self._fill_grid()
+
+    def _count_pictures(self) -> None:
+        total = len(self.items)
+        loaded = sum(1 for v in self.items if v in self.icons)
+        missing = sum(1 for v in self.items if v in self.failed)
+        if not total or loaded == total:
+            self.progress.setText("")
+        else:
+            self.progress.setText(f"{loaded:,} of {total:,} thumbnails loaded"
+                                  + (f"  \u00b7  {missing:,} unavailable" if missing else ""))
+
+    def _thumbnail(self, video_id: str, data: bytes) -> None:
+        pm = QPixmap()
+        if data and pm.loadFromData(data):
+            self.icons[video_id] = QIcon(pm)
+            self.failed.discard(video_id)
+        else:
+            self.failed.add(video_id)
+        if video_id in self.items:
+            self.items[video_id].setIcon(0, self._icon(video_id))
+        if video_id in self.tiles:
+            self.tiles[video_id].setIcon(self._icon(video_id))
+        self._count_pictures()
+
+
+class CoverageGrid(QWidget):
+    """One block per year, newest first: a column per week, a row per weekday, darker = more videos that day."""
+    picked = Signal(object)
+    LEFT, TOP, GAP = 40, 30, 16                            # weekday labels, year + month labels, space between years
+
+    def __init__(self):
+        super().__init__()
+        self.days: dict = {}
+        self.years: list = []
+        self.selected: Optional[dt.date] = None
+        self.cell = 14.0
+        self.setMouseTracking(True)
+
+    def set_days(self, days: dict) -> None:
+        self.days = days
+        last = max([d.year for d in days] + [dt.date.today().year]) if days else 0
+        self.years = list(range(last, min(d.year for d in days) - 1, -1)) if days else []
+        self._resize()
+        self.update()
+
+    def _block(self) -> float:
+        return self.TOP + 7 * self.cell + self.GAP
+
+    def _resize(self) -> None:
+        self.cell = max(9.0, min(18.0, (self.width() - self.LEFT - 4) / 54))
+        self.setMinimumHeight(int(len(self.years) * self._block()))
+
+    def resizeEvent(self, e) -> None:
+        super().resizeEvent(e)
+        self._resize()
+
+    def year_top(self, year: int) -> int:
+        return int(self.years.index(year) * self._block()) if year in self.years else 0
+
+    def _rect(self, i: int, day: dt.date) -> QRectF:
+        jan1 = dt.date(day.year, 1, 1)
+        week, weekday = divmod((day - jan1).days + jan1.weekday(), 7)
+        return QRectF(self.LEFT + week * self.cell, i * self._block() + self.TOP + weekday * self.cell,
+                      self.cell - 2.5, self.cell - 2.5)
+
+    def paintEvent(self, e) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        today, one = dt.date.today(), dt.timedelta(days=1)
+        for i, year in enumerate(self.years):
+            top = i * self._block()
+            if top > e.rect().bottom() or top + self._block() < e.rect().top():
+                continue
+            p.setPen(T("text"))
+            p.setFont(ui_font(13, 700))
+            p.drawText(QRectF(0, top, self.LEFT, 14), Qt.AlignLeft | Qt.AlignVCenter, str(year))
+            p.setPen(T("faint"))
+            p.setFont(ui_font(12))
+            for m in range(1, 13):
+                x = self._rect(i, dt.date(year, m, 1)).x()
+                p.drawText(QRectF(x, top + 14, 40, 13), Qt.AlignLeft | Qt.AlignVCenter, f"{dt.date(year, m, 1):%b}")
+            for row, name in ((0, "Mon"), (2, "Wed"), (4, "Fri")):
+                p.drawText(QRectF(0, top + self.TOP + row * self.cell - 2, self.LEFT - 6, self.cell + 2),
+                           Qt.AlignRight | Qt.AlignVCenter, name)
+            day = dt.date(year, 1, 1)
+            while day.year == year:
+                n = len(self.days.get(day, ()))
+                p.setPen(QPen(T("text"), 1.5) if day == self.selected else Qt.NoPen)
+                if n:
+                    p.setBrush(T("accent", (0.35, 0.55, 0.78, 1.0)[min(n, 4) - 1]))
+                else:
+                    p.setBrush(T("surface2", 0.35 if day > today else 1.0))
+                p.drawRoundedRect(self._rect(i, day), 2.5, 2.5)
+                day += one
+
+    def _day_at(self, pos) -> Optional[dt.date]:
+        i = int(pos.y() // self._block())
+        week = int((pos.x() - self.LEFT) // self.cell)
+        weekday = int((pos.y() - i * self._block() - self.TOP) // self.cell)
+        if not (0 <= i < len(self.years) and pos.x() >= self.LEFT and 0 <= weekday < 7):
+            return None
+        jan1 = dt.date(self.years[i], 1, 1)
+        day = jan1 + dt.timedelta(days=week * 7 + weekday - jan1.weekday())
+        return day if day.year == jan1.year else None
+
+    def mouseMoveEvent(self, e) -> None:
+        day = self._day_at(e.position())
+        if day is None:
+            QToolTip.hideText()
+            return
+        n = len(self.days.get(day, ()))
+        QToolTip.showText(e.globalPosition().toPoint(),
+                          f"{day.day} {day:%B %Y}: {n or 'no'} video{'' if n == 1 else 's'}", self)
+
+    def mouseReleaseEvent(self, e) -> None:
+        day = self._day_at(e.position())
+        if day is not None and e.button() == Qt.LeftButton:
+            self.selected = day
+            self.update()
+            self.picked.emit(day)
+
+
+class CoveragePage(Page):
+    """Day-by-day heatmap by title date, with the longest stretches that have no video."""
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.days: dict = {}
+        self.grid = CoverageGrid()
+        self.grid.picked.connect(self._show_day)
+        self.grid.picked.connect(self._open_day)
+        self.area = self.scrolling(self.grid)
+        self.gaps, self.videos = QListWidget(), QListWidget()
+        self.gaps.itemClicked.connect(self._jump)
+        self.videos.itemDoubleClicked.connect(
+            lambda it: open_url(it.data(Qt.UserRole)) if it.data(Qt.UserRole) else None)
+        self.day_label = label("Click a day to see its videos", "muted")
+        self.summary = label("", "muted")
+
+        lists = QHBoxLayout()
+        lists.setSpacing(16)
+        for title, widget in ((label("Longest gaps", "muted"), self.gaps), (self.day_label, self.videos)):
+            col = QVBoxLayout()
+            col.addWidget(title)
+            col.addWidget(widget)
+            lists.addLayout(col, 1)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(32, 24, 32, 24)
+        lay.setSpacing(16)
+        lay.addLayout(self.header("Coverage calendar", "Every day by title date.  Darker means more videos.  Click a day to see its thumbnails."))
+        lay.addWidget(self.summary)
+        lay.addWidget(self.area, 3)
+        lay.addLayout(lists, 2)
+
+    def refresh(self, s: Snapshot) -> None:
+        self.days = engine.videos_by_day(s.rows)
+        self.grid.set_days(self.days)
+        total = sum(len(v) for v in self.days.values())
+        self.summary.setText(f"{total:,} videos on {len(self.days):,} different days" if total
+                             else "Nothing to show yet \u2014 run a Sync from the Dashboard.")
+        self.gaps.clear()
+        for first, last, length in engine.coverage_gaps(self.days, dt.date.today())[:20]:
+            it = QListWidgetItem(f"{length:,} day{'' if length == 1 else 's'}   \u00b7   "
+                                 f"{first.day} {first:%b %Y} \u2013 {last.day} {last:%b %Y}")
+            it.setData(Qt.UserRole, first.year)
+            self.gaps.addItem(it)
+        self._show_day(self.grid.selected)
+
+    def _open_day(self, day: dt.date) -> None:
+        if self.days.get(day):
+            self.win.goto("onthisday")
+            self.win.pages["onthisday"].show_day(day)
+
+    def _jump(self, item) -> None:
+        self.area.verticalScrollBar().setValue(self.grid.year_top(item.data(Qt.UserRole)))
+
+    def _show_day(self, day: Optional[dt.date]) -> None:
+        self.videos.clear()
+        if day is None:
+            return
+        found = self.days.get(day, [])
+        self.day_label.setText(f"{day.day} {day:%B %Y}  \u00b7  " + (f"{len(found)} video{'' if len(found) == 1 else 's'}"
+                                                                    if found else "no videos"))
+        for r in found:
+            it = QListWidgetItem(r.get("title") or r.get("video_id", ""))
+            it.setData(Qt.UserRole, r.get("url", ""))
+            self.videos.addItem(it)
+
+
+class StoredDatePanel(QWidget):
+    """EXPERIMENTAL: dates YouTube has stored for undated videos. Each one is only a suggestion until confirmed."""
+
+    def __init__(self, win):
+        super().__init__()
+        self.win, self._snap = win, None
+        info = QFrame()
+        info.setObjectName("bannerinfo")
+        il = QHBoxLayout(info)
+        il.setContentsMargins(18, 12, 18, 12)
+        il.addWidget(label("Experimental. A stored date can be missing or wrong (edited or forwarded clips, a wrong camera "
+                           "clock), so check it before you use it. Using a date saves it to overrides.csv; your YouTube "
+                           "titles are not changed. The next Sync classifies the video.", wrap=True), 1)
+        self.b_read = button("Read stored dates", "primary", "sync", "Read-only. Run a Sync first.")
+        self.b_read.clicked.connect(self._read)
+        self.table = QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels(["TITLE", "UPLOADED", "FILE CREATED", "RECORDING DATE", "CONFIRM"])
+        self.table.verticalHeader().setVisible(False)
+        self.table.verticalHeader().setDefaultSectionSize(40)
+        self.table.setShowGrid(False)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.cellDoubleClicked.connect(self._open)
+        h = self.table.horizontalHeader()
+        h.setSectionResizeMode(0, QHeaderView.Stretch)
+        for col, w in ((1, 110), (2, 120), (3, 140), (4, 190)):
+            h.setSectionResizeMode(col, QHeaderView.Fixed)
+            self.table.setColumnWidth(col, w)
+        self.empty = EmptyState("calendar", "No stored dates")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(14)
+        lay.addWidget(info)
+        lay.addLayout(hbox(label("Double-click a title to open the video.", "muted"), None, self.b_read))
+        lay.addWidget(self.table, 1)
+        lay.addWidget(self.empty, 1)
+
+    def _read(self) -> None:
+        if self._snap and not self._snap.client_ok:
+            self.win.goto("setup")
+            return
+        self.win.start_job("stored-dates", "Read stored dates",
+                           ["stored-dates"] + self.win._common() + self.win._browser())
+
+    def refresh(self, s: Snapshot) -> None:
+        self._snap = s
+        saved = {(r.get("video_id") or "").strip(): (r.get("override_date") or r.get("date") or "").strip()
+                 for r in s.overrides}
+        # only videos that the last Sync still lists as undated; those already in the playlist come last
+        inside = {r.get("video_id"): r.get("in_playlist") == "yes" for r in s.review}
+        rows = sorted((r for r in s.stored if r.get("video_id") in inside), key=lambda r: inside[r["video_id"]])
+        self.table.setRowCount(len(rows))
+        for i, r in enumerate(rows):
+            for col, key in enumerate(("title", "upload_date", "file_created", "recording_date")):
+                it = QTableWidgetItem(r.get(key) or "\u2013")
+                it.setData(Qt.UserRole, r.get("url", ""))
+                self.table.setItem(i, col, it)
+            vid = r.get("video_id", "")
+            date = r.get("recording_date") or r.get("file_created") or ""
+            if inside[vid]:
+                b = button("Already in playlist", "chip")
+                b.setEnabled(False)
+            elif saved.get(vid):
+                b = button(f"Saved {saved[vid]}", "chip")
+                b.setEnabled(False)
+            elif date:
+                b = button(f"Use {date}", "chip")
+                b.clicked.connect(lambda _c=False, v=vid, d=date: self._use(v, d))
+            else:
+                b = button("No stored date", "chip")
+                b.setEnabled(False)
+            self.table.setCellWidget(i, 4, b)
+        self.empty.setText("Run a Sync, then press \u201cRead stored dates\u201d." if s.review
+                           else "The last Sync found no videos without a date.")
+        self.table.setVisible(bool(rows))
+        self.empty.setVisible(not rows)
+
+    def _use(self, video_id: str, date: str) -> None:
+        try:
+            engine.update_overrides(self._snap.st.overrides, {video_id: {"override_date": date}})
+        except OSError as exc:
+            self.win.toast("error", "Could not save overrides", str(exc))
+            return
+        self.win.toast("success", "Date saved", f"{date} saved to overrides.csv. Run a Sync to apply it.", ms=3500)
+        QTimer.singleShot(0, self.win.refresh)             # after this click: the button is rebuilt
+
+    def _open(self, row: int, col: int) -> None:
+        it = self.table.item(row, col)
+        if col == 0 and it and it.data(Qt.UserRole):
+            open_url(it.data(Qt.UserRole))
+
+
 # =============================================================================================== pages (2/2)
 CATEGORY_TEXT = {"NO_DATE": "No date", "INVALID_DATE": "Invalid date", "AMBIGUOUS_DATES": "Several dates",
                  "UNAVAILABLE": "Unavailable", "RETRIEVAL_FAILED": "No details", "EXCLUDED_PRIVACY": "Filtered out"}
@@ -2224,6 +3025,7 @@ class ReviewPage(Page):
         self.table.verticalHeader().setDefaultSectionSize(40)
         self.table.setShowGrid(False)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)         # Ctrl/Shift-click several rows
         self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed | QAbstractItemView.AnyKeyPressed)
         hh = self.table.horizontalHeader()
         hh.setSectionResizeMode(0, QHeaderView.Stretch)
@@ -2243,20 +3045,35 @@ class ReviewPage(Page):
         self.b_save.clicked.connect(lambda: self.save())
         self.b_resync.clicked.connect(self._save_and_sync)
         self.status = label("", "muted")
-        self.empty = label("Nothing needs review. Every video with a title date is classified.", "muted")
-        self.empty.setAlignment(Qt.AlignCenter)
+        self.todo_chip, self.in_chip = button("Needs review", "chip"), button("Already in playlist", "chip")
+        self.stored_chip = button("Stored dates (experimental)", "chip")
+        self.panel = StoredDatePanel(win)
+        self.info = info
+        self.chip_group = QButtonGroup(self)
+        for chip in (self.todo_chip, self.in_chip, self.stored_chip):
+            chip.setCheckable(True)
+            self.chip_group.addButton(chip)
+            chip.clicked.connect(lambda _c=False: self._filter())
+        self.todo_chip.setChecked(True)
+        self.b_check = button("Check playlist", "", "sync", "Run a Sync (dry run): reads the playlist, changes nothing")
+        self.b_check.clicked.connect(lambda: win.start_sync())
+        self.empty = EmptyState("check", "Nothing needs review", "Every video with a title date is classified.")
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(30, 26, 30, 22)
-        lay.setSpacing(14)
+        lay.setContentsMargins(32, 24, 32, 24)
+        lay.setSpacing(16)
         lay.addLayout(self.header("Needs review", "Videos with a missing or uncertain date"))
         lay.addWidget(info)
+        lay.addLayout(hbox(self.todo_chip, self.in_chip, self.stored_chip, None, self.b_check, spacing=8))
         lay.addLayout(hbox(self.b_sugg, self.b_clear, None, self.status, self.b_save, self.b_resync, spacing=10))
         lay.addWidget(self.table, 1)
         lay.addWidget(self.empty, 1)
+        lay.addWidget(self.panel, 1)
+        self.panel.hide()
         self._loading, self._snap = False, None
 
     def refresh(self, s: Snapshot) -> None:
         self._snap = s
+        self.panel.refresh(s)
         existing = {(r.get("video_id") or "").strip(): (r.get("override_date") or r.get("date") or "").strip() for r in s.overrides}
         self._loading = True
         self.table.setRowCount(len(s.review))
@@ -2276,17 +3093,45 @@ class ReviewPage(Page):
             cells[3].setToolTip("Double-click to accept this suggestion" if sugg else "")
             cells[4].setFont(mono_font(12))
             for c, it in enumerate(cells):
-                if c != 4:
+                if c != 4 or r.get("in_playlist") == "yes":
                     it.setFlags(it.flags() & ~Qt.ItemIsEditable)
                 self.table.setItem(i, c, it)
-            self.table.setCellWidget(i, 5, self._upload_fallback_widget(r, i))
+            fallback = self._upload_fallback_widget(r, i)
+            fallback.setEnabled(r.get("in_playlist") != "yes")
+            self.table.setCellWidget(i, 5, fallback)
         self._loading = False
-        has = bool(s.review)
+        self._filter()
+
+    def _filter(self) -> None:
+        """Show one category: videos the live playlist already holds (as of the last Sync) are kept apart."""
+        wanted = self.in_chip.isChecked()
+        counts = [0, 0]
+        for r in range(self.table.rowCount()):
+            inside = (self.table.item(r, 0).data(Qt.UserRole) or {}).get("in_playlist") == "yes"
+            counts[inside] += 1
+            self.table.setRowHidden(r, inside != wanted)
+        self.table.clearSelection()
+        self.todo_chip.setText(f"Needs review  {counts[0]}")
+        self.in_chip.setText(f"Already in playlist  {counts[1]}")
+        stored = self.stored_chip.isChecked()
+        self.panel.setVisible(stored)
+        for w in (self.info, self.status, self.b_sugg, self.b_clear, self.b_save, self.b_resync):
+            w.setVisible(not stored)
+        if stored:
+            self.table.hide()
+            self.empty.hide()
+            return
+        has = counts[wanted] > 0
         self.table.setVisible(has)
+        self.empty.setText("No undated videos were found in the playlist at the last check." if wanted
+                           else "Nothing needs review.")
         self.empty.setVisible(not has)
         for b in (self.b_sugg, self.b_clear, self.b_save, self.b_resync):
-            b.setEnabled(has)
+            b.setEnabled(has and not wanted)                   # already in the playlist: nothing to do
         self._recount()
+
+    def _shown(self) -> list:
+        return [r for r in range(self.table.rowCount()) if not self.table.isRowHidden(r)]
 
     # ---- helpers
     def _upload_fallback_widget(self, r: dict, row: int) -> QWidget:
@@ -2342,23 +3187,23 @@ class ReviewPage(Page):
         self._recount()
 
     def _recount(self) -> None:
-        n_sugg = sum(1 for r in range(self.table.rowCount()) if self._cell(r, 3) and not self._cell(r, 4))
+        n_sugg = sum(1 for r in self._shown() if self._cell(r, 3) and not self._cell(r, 4))
         n_set = sum(1 for r in range(self.table.rowCount()) if self._valid(self._cell(r, 4)))
         self.b_sugg.setText(f"Use {n_sugg} suggestion{'s' if n_sugg != 1 else ''}")
-        self.b_sugg.setEnabled(n_sugg > 0)
+        self.b_sugg.setEnabled(n_sugg > 0 and not self.in_chip.isChecked())
         self.status.setText(f"{n_set} override{'s' if n_set != 1 else ''} ready")
 
     def use_suggestions(self) -> None:
-        for r in range(self.table.rowCount()):
+        for r in self._shown():
             if self._cell(r, 3) and not self._cell(r, 4):
                 self.table.item(r, 4).setText(self._cell(r, 3))
 
     def clear_all(self) -> None:
-        for r in range(self.table.rowCount()):
+        for r in self._shown():
             self.table.item(r, 4).setText("")
 
     def _double(self, row: int, col: int) -> None:
-        if col == 3 and self._cell(row, 3):
+        if col == 3 and self._cell(row, 3) and not self.in_chip.isChecked():
             self.table.item(row, 4).setText(self._cell(row, 3))
         elif col in (0, 1, 2):
             rec = self.table.item(row, 0).data(Qt.UserRole) or {}
@@ -2373,7 +3218,62 @@ class ReviewPage(Page):
         m = QMenu(self)
         m.addAction("Open on YouTube", lambda: open_url(rec.get("url", "")))
         m.addAction("Copy title", lambda: QGuiApplication.clipboard().setText(rec.get("title", "")))
+        selected = sorted({i.row() for i in self.table.selectionModel().selectedRows()
+                           if not self.table.isRowHidden(i.row())})
+        if len(selected) >= 2 and not self.in_chip.isChecked():
+            m.addAction("Set date for selected\u2026", lambda: self._set_date_for_selected(selected))
+        m.addSeparator()
+        m.addAction("Ignore this video", lambda: self._ignore(rec))
         m.exec(self.table.viewport().mapToGlobal(pos))
+
+    def _set_date_for_selected(self, rows: list) -> None:
+        """Ask for ONE date and put it in the override cell of every selected row. Nothing is written to
+        overrides.csv until Save; rows that already have an override are only changed if the person confirms."""
+        text, ok = QInputDialog.getText(self, "Set date for selected",
+                                        f"One date (YYYY-MM-DD) for the {len(rows)} selected videos:")
+        text = text.strip()
+        if not ok:
+            return
+        day = None
+        if self._valid(text):
+            day = dt.date.fromisoformat(text)
+        if day is None or not engine.override_date_in_range(day):
+            self.win.toast("error", "That date cannot be used", "Use a real calendar date as YYYY-MM-DD, between "
+                           f"{engine.YOUTUBE_FIRST_UPLOAD.isoformat()} and one year from today.")
+            return
+        has = [r for r in rows if self._cell(r, 4)]
+        replace = True
+        if has:
+            replace = QMessageBox.question(
+                self, "Replace existing dates?",
+                f"{len(has)} of the {len(rows)} selected videos already have an override date.\n\n"
+                "Yes: replace those too.   No: leave them as they are and fill only the empty ones.") == QMessageBox.Yes
+        todo = [r for r in rows if replace or not self._cell(r, 4)]
+        for r in todo:
+            self.table.item(r, 4).setText(text)                # itemChanged -> _changed: colour, status line
+        self.win.toast("success", "Date set", f"{text} entered for {len(todo)} video{'s' if len(todo) != 1 else ''}"
+                       + (f" ({len(rows) - len(todo)} kept)" if len(todo) != len(rows) else "")
+                       + ". Click Save overrides to apply.", ms=4000)
+
+    def _ignore(self, rec: dict) -> None:
+        """Mark the video `ignored` in overrides.csv: the next Sync leaves it out of the plan and out of this list.
+        A local file edit only; nothing is changed on YouTube."""
+        vid = (rec.get("video_id") or "").strip()
+        s = self._snap
+        if not vid or s is None:
+            return
+        try:
+            engine.set_ignored(s.st.overrides, [vid])
+        except OSError as exc:
+            self.win.toast("error", "Could not save overrides", str(exc))
+            return
+        for r in range(self.table.rowCount()):
+            if (self.table.item(r, 0).data(Qt.UserRole) or {}).get("video_id") == vid:
+                self.table.removeRow(r)
+                break
+        self._filter()
+        self.win.toast("success", "Video ignored", "It is left out of the plan and this list from the next Sync. "
+                       "Undo: delete its `ignored` cell in overrides.csv.", ms=4500)
 
     def save(self) -> bool:
         s = self._snap
@@ -2383,14 +3283,15 @@ class ReviewPage(Page):
         if bad:
             self.win.toast("error", "Some dates are not valid", f"Rows {', '.join(map(str, bad[:8]))}: use YYYY-MM-DD (a real calendar date).")
             return False
-        in_table = {(self.table.item(r, 0).data(Qt.UserRole) or {}).get("video_id") for r in range(self.table.rowCount())}
-        keep = [((r.get("video_id") or "").strip(), (r.get("override_date") or r.get("date") or "").strip()) for r in s.overrides
-                if (r.get("video_id") or "").strip() not in in_table]
         mine = [((self.table.item(r, 0).data(Qt.UserRole) or {}).get("video_id"), self._cell(r, 4)) for r in range(self.table.rowCount())
                 if self._cell(r, 4)]
-        rows = [x for x in keep + mine if x[0] and x[1]]
+        # Only the rows shown here are touched; every other row and column (force, ignored, notes) stays as it is.
+        changes = {(self.table.item(r, 0).data(Qt.UserRole) or {}).get("video_id"): {"override_date": self._cell(r, 4)}
+                   for r in range(self.table.rowCount())}
+        changes.pop(None, None)
+        changes.pop("", None)
         try:
-            engine.write_csv(s.st.overrides, ["video_id", "override_date"], rows)
+            engine.update_overrides(s.st.overrides, changes)
         except OSError as exc:
             self.win.toast("error", "Could not save overrides", str(exc))
             return False
@@ -2422,8 +3323,8 @@ class ConsolePage(Page):
         stat_row = QHBoxLayout()
         stat_row.setSpacing(12)
         self.stat_labels: dict = {}
-        for key, text, col in (("added", "ADDED", "green"), ("moved", "MOVED", "blue"), ("failed", "FAILED", "red"), ("units", "QUOTA UNITS", "amber")):
-            num = CountLabel(22)
+        for key, text, col in (("added", "ADDED", "green"), ("moved", "MOVED", "muted"), ("failed", "FAILED", "red"), ("units", "QUOTA UNITS", "amber")):
+            num = CountLabel(20)
             lab = label(text, "section")
             self.stat_labels[key] = lab
             box = QVBoxLayout()
@@ -2460,8 +3361,8 @@ class ConsolePage(Page):
         clear.clicked.connect(self.view.clear)
         logf.clicked.connect(lambda: open_path(win.snap.st.data_dir / "logs" if win.snap else DATA_HOME / "data" / "logs"))
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(30, 26, 30, 22)
-        lay.setSpacing(12)
+        lay.setContentsMargins(32, 24, 32, 24)
+        lay.setSpacing(16)
         head = QVBoxLayout()
         head.setSpacing(2)
         head.addLayout(hbox(self.title, self.pill, None, self.elapsed, self.stop_btn, self.dash_btn, spacing=12))
@@ -2479,7 +3380,7 @@ class ConsolePage(Page):
     def begin(self, label_text: str, determinate: bool) -> None:
         up = label_text.startswith("Upload")                 # the counters mean something else while uploading
         for key, text in zip(("added", "moved", "failed", "units"),
-                             ("UPLOADED", "BATCH", "FAILED", "TODAY") if up else ("ADDED", "MOVED", "FAILED", "QUOTA UNITS")):
+                             ("UPLOADED", "PLANNED", "FAILED", "TODAY") if up else ("ADDED", "MOVED", "FAILED", "QUOTA UNITS")):
             self.stat_labels[key].setText(text)
         self.title.setText(label_text)
         self.sub.setText("Running \u2014 you can switch pages; this keeps going.")
@@ -2557,8 +3458,8 @@ class ReportsPage(Page):
         body.addLayout(left)
         body.addWidget(self.viewer, 1)
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(30, 26, 30, 22)
-        lay.setSpacing(14)
+        lay.setContentsMargins(32, 24, 32, 24)
+        lay.setSpacing(16)
         lay.addLayout(self.header("Reports & files", "The dry-run and final reports, plus every file the tool writes", folder))
         lay.addLayout(body, 1)
         self.entries: list = []
@@ -2570,15 +3471,17 @@ class ReportsPage(Page):
                 ("Operations, in order", st.operations_csv, "ext"), ("Proposed order", st.proposed, "ext"),
                 ("Manual review", st.review, "ext"), ("All videos", st.all_videos, "ext"),
                 ("Playlist issues", st.issues_csv, "ext"), ("Overrides", st.overrides, "ext"),
-                ("Backups folder", st.backups_dir, "ext"), ("Log folder", st.data_dir / "logs", "ext")]
+                ("Backups folder", st.backups_dir, "ext"), ("Snapshots folder", st.snapshots_dir, "ext"), ("Archive index", st.archive_index, "ext"),
+                ("Log folder", st.data_dir / "logs", "ext")]
         current = self.files.currentRow()
         self.files.clear()
         self.entries = [(n, p, k) for n, p, k in spec if p.exists()]
         for n, p, k in self.entries:
-            it = QListWidgetItem(("\u25A4  " if k == "md" else "\u2197  ") + n)
+            it = QListWidgetItem(n)
+            it.setIcon(make_icon("report" if k == "md" else "external", T.c["muted"], 18))
             it.setToolTip(str(p))
             self.files.addItem(it)
-        self.hint.setText("\u25A4 opens here \u00b7 \u2197 opens in your default app")
+        self.hint.setText("Page icon: opens here. Arrow icon: opens in your default app.")
         if self.entries:
             self.files.setCurrentRow(current if 0 <= current < len(self.entries) and self.entries[current][2] == "md" else 0)
             if self.entries[self.files.currentRow()][2] == "md":
@@ -2634,7 +3537,7 @@ class ColorPreview(QWidget):
         p.setRenderHint(QPainter.Antialiasing)
         r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         clip = QPainterPath()
-        clip.addRoundedRect(r, 12, 12)
+        clip.addRoundedRect(r, 10, 10)
         p.setClipPath(clip)
         p.fillRect(r, QColor(c["bg"]))
         side = QRectF(r.x(), r.y(), r.width() * 0.2, r.height())
@@ -2660,7 +3563,7 @@ class ColorPreview(QWidget):
         p.setBrush(QColor(c["accent"]))
         p.drawRoundedRect(btn, 10, 10)
         p.setPen(QColor(c["onaccent"]))
-        p.setFont(ui_font(11, 700))
+        p.setFont(ui_font(12, 700))
         p.drawText(btn, Qt.AlignCenter, "Button")
         p.setPen(QPen(QColor(c["border"]), 1))
         p.setBrush(QColor(c["surface2"]))
@@ -2671,7 +3574,7 @@ class ColorPreview(QWidget):
         p.setClipping(False)
         p.setPen(QPen(QColor(c["border"]), 1))
         p.setBrush(Qt.NoBrush)
-        p.drawRoundedRect(r, 12, 12)
+        p.drawRoundedRect(r, 10, 10)
 
 
 class SettingsPage(Page):
@@ -2681,7 +3584,7 @@ class SettingsPage(Page):
         self._building = True
         inner = QWidget()
         col = QVBoxLayout(inner)
-        col.setContentsMargins(30, 26, 30, 30)
+        col.setContentsMargins(32, 24, 32, 24)
         col.setSpacing(16)
         col.addLayout(self.header("Settings", "Saved automatically"))
 
@@ -2709,7 +3612,7 @@ class SettingsPage(Page):
                 g.addWidget(widget, r, 1)
             if note:
                 n = label(note, "faint", wrap=True)
-                n.setFont(ui_font(11))
+                n.setFont(ui_font(12))
                 g.addWidget(n, r + 1, 1)
 
         # appearance
@@ -2774,11 +3677,12 @@ class SettingsPage(Page):
         self.use_playlist = QLineEdit()
         self.use_playlist.setPlaceholderText("Optional \u2014 leave empty to find it by name")
         self.sort = QComboBox()
-        self.sort.addItems(["natural", "lexicographic"])
+        for text, value in (("natural", "natural"), ("lexicographic", "lexicographic"), ("By upload time", "upload")):
+            self.sort.addItem(text, value)
         row(g, 0, "Playlist name", self.title)
         row(g, 1, "Privacy of a NEW playlist", self.privacy, "Only used if the playlist has to be created. An existing playlist is never edited.")
         row(g, 3, "Use this playlist ID", self.use_playlist, "For when you own several playlists with the same name.")
-        row(g, 5, "Same-date order", self.sort, "natural: \u201cpart 2\u201d comes before \u201cpart 10\u201d.   lexicographic: plain alphabetical.")
+        row(g, 5, "Same-date order", self.sort, "natural: \u201cpart 2\u201d comes before \u201cpart 10\u201d.   lexicographic: plain alphabetical.   By upload time: the one uploaded first comes first.")
         self.only = {k: QCheckBox(k) for k in ("private", "unlisted", "public")}
         row(g, 7, "Include videos that are", hbox(*self.only.values(), None, spacing=18))
         self.remove_dups = QCheckBox("Also remove extra copies of a video that is in the playlist twice")
@@ -2833,7 +3737,7 @@ class SettingsPage(Page):
         self.title.setText(gs["playlist_title"])
         self.privacy.setCurrentText(gs["playlist_privacy"])
         self.use_playlist.setText(gs["use_playlist"])
-        self.sort.setCurrentText(gs["title_sort"])
+        self.sort.setCurrentIndex(max(0, self.sort.findData(gs["title_sort"])))
         for k, ck in self.only.items():
             ck.setChecked(k in gs["only_privacy"])
         self.remove_dups.setChecked(gs["remove_duplicates"])
@@ -2894,7 +3798,7 @@ class SettingsPage(Page):
         gs.update(data_dir=self.data_dir.text().strip() or DEFAULTS["data_dir"],
                   secrets_dir=self.secrets_dir.text().strip() or DEFAULTS["secrets_dir"],
                   playlist_title=self.title.text().strip() or engine.DEFAULT_TITLE, playlist_privacy=self.privacy.currentText(),
-                  use_playlist=self.use_playlist.text().strip(), title_sort=self.sort.currentText(), only_privacy=picked,
+                  use_playlist=self.use_playlist.text().strip(), title_sort=self.sort.currentData() or "natural", only_privacy=picked,
                   remove_duplicates=self.remove_dups.isChecked(), write_delay=round(self.delay.value(), 2),
                   daily_quota=self.quota.value(), open_browser=self.browser.isChecked(), delimiter=self.delim.currentText(),
                   verbose=self.verbose.isChecked(), confetti=self.confetti.isChecked())
@@ -2929,7 +3833,7 @@ class HealthRow(QFrame):
         self.setObjectName("cardflat")
         self.badge = IconBadge("dot", "faint", 34)
         self.title = label(f"{num}.  {title}" if num else title)
-        self.title.setFont(ui_font(14, 650))
+        self.title.setFont(ui_font(15, 650))
         self.detail = label("", "muted", wrap=True)
         self.actions = QHBoxLayout()
         self.actions.setSpacing(8)
@@ -3027,7 +3931,7 @@ class SetupPage(Page):
         self.r_prog = HealthRow("This program")
         self.r_client, self.r_read = HealthRow("Google credentials", 1), HealthRow("Sign in with Google", 2)
         self.r_write, self.r_net = HealthRow("Write access  (optional, later)", 3), HealthRow("Connection to Google")
-        imp = button("Import client_secret.json\u2026", "primary", "download")
+        imp = button("Import client_secret.json\u2026", "", "download")
         imp.clicked.connect(self._import)
         self.r_client.add_button(imp)
         paste = button("Paste", "", "copy", "Paste the text of the client_secret file from the clipboard")
@@ -3081,8 +3985,8 @@ class SetupPage(Page):
 
         inner = QWidget()
         lay = QVBoxLayout(inner)
-        lay.setContentsMargins(30, 26, 30, 30)
-        lay.setSpacing(12)
+        lay.setContentsMargins(32, 24, 32, 24)
+        lay.setSpacing(16)
         lay.addLayout(self.header("Setup", "Get ready in a couple of minutes, checked live", guided, doctor))
         lay.addWidget(self.hero)
         lay.addSpacing(6)
@@ -3143,9 +4047,12 @@ class SetupPage(Page):
             self.r_client.set("warn", f"Found, but its type is '{s.client_kind}'. Expected a Desktop app client; re-download if sign-in fails.")
         else:
             self.r_client.set("ok", "Desktop app client found" + (f"  \u00b7  project {s.client_project}" if s.client_project else ""))
-        self.r_read.set("ok" if s.token_read else "idle", "Signed in. Used for every dry run; it cannot change anything." if s.token_read
+        rw, ww = s.signin_warn.get("read", ""), s.signin_warn.get("write", "")
+        self.r_read.set("warn" if rw else "ok" if s.token_read else "idle",
+                        rw.capitalize() if rw else "Signed in. Used for every dry run; it cannot change anything." if s.token_read
                         else "Needs the credentials file first." if not s.client_ok else "Not signed in yet. Press Sign in.")
-        self.r_write.set("ok" if s.token_write else "idle", "Granted. Used only when you apply a plan." if s.token_write
+        self.r_write.set("warn" if ww else "ok" if s.token_write else "idle",
+                         ww.capitalize() if ww else "Granted. Used only when you apply a plan." if s.token_write
                          else "Not needed until you apply a plan; Apply asks for it automatically.")
         done = int(bool(s.client_ok)) + int(bool(s.token_read))
         if not prog_ok:
@@ -3254,7 +4161,7 @@ class DropZone(QFrame):
         self._hover, self._ok = False, False
         self.badge = IconBadge("download", "accent", 42)
         self.title = label(title)
-        self.title.setFont(ui_font(14, 650))
+        self.title.setFont(ui_font(15, 650))
         self.sub = label(sub, "muted", wrap=True)
         text = QVBoxLayout()
         text.setSpacing(2)
@@ -3297,7 +4204,7 @@ class DropZone(QFrame):
         key = "green" if self._ok else "accent"
         p.setBrush(T(key, 0.14 if self._hover else 0.07))
         p.setPen(QPen(T(key, 0.9 if self._hover else 0.55), 1.5, Qt.SolidLine if self._ok else Qt.DashLine))
-        p.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 14, 14)
+        p.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 16, 16)
 
 
 class Tour(QWidget):
@@ -3332,7 +4239,7 @@ class Tour(QWidget):
         self.next.clicked.connect(self._next)
         self.bar = SmoothProgress()
         self.pct = label("", "faint")
-        self.pct.setFont(ui_font(11, 600))
+        self.pct.setFont(ui_font(12, 600))
         lay = QVBoxLayout(self.card)
         lay.setContentsMargins(34, 26, 34, 26)
         lay.setSpacing(16)
@@ -3375,7 +4282,7 @@ class Tour(QWidget):
     @staticmethod
     def _title(text: str) -> QLabel:
         lab = label(text)
-        lab.setFont(ui_font(24, 700))
+        lab.setFont(ui_font(20, 700))
         return lab
 
     def _page(self, title: str, intro: str, *rest) -> QWidget:
@@ -3690,14 +4597,18 @@ class ApplyDialog(QDialog):
         self.cap_n.setSuffix(" units")
         lay.addWidget(self.retry)
         lay.addLayout(hbox(self.cap, self.cap_n, None))
+        self.keep_going = QCheckBox("Keep going after the daily reset (keep this window open)")
+        self.keep_going.setToolTip("If the daily quota runs out, wait for the reset and run this same approved plan again. "
+                                   "Stop, closing the app or a changed plan cancels it.")
+        lay.addWidget(self.keep_going)
         note = label("Moves need the playlist\u2019s sorting set to Manual on youtube.com (playlist \u2192 sort \u2192 Manual). "
                      "If it isn\u2019t, the run stops at once and changes nothing. Your current order is backed up first; "
                      "videos are never removed to reorder.", "faint", wrap=True)
-        note.setFont(ui_font(11))
+        note.setFont(ui_font(12))
         lay.addWidget(note)
         self.ok = QCheckBox("I have looked over the plan (Reports \u2192 Dry-run report) and approve it")
         lay.addWidget(self.ok)
-        self.go = button("Approve && run", "success", "bolt")
+        self.go = button("Approve && run", "primary", "bolt")
         self.go.setEnabled(False)
         cancel = button("Cancel", "ghost")
         self.ok.toggled.connect(self.go.setEnabled)
@@ -3707,10 +4618,44 @@ class ApplyDialog(QDialog):
 
     def options(self) -> dict:
         limit = 5 if self.r_test.isChecked() else self.n.value() if self.r_custom.isChecked() else 0
-        return dict(limit=limit, max_units=self.cap_n.value() if self.cap.isChecked() else 0, retry=self.retry.isChecked())
+        return dict(limit=limit, max_units=self.cap_n.value() if self.cap.isChecked() else 0, retry=self.retry.isChecked(),
+                    resume=self.keep_going.isChecked())
 
 
 # --------------------------------------------------------------------------------------------------- upload
+class FolderEdit(QLineEdit):
+    """A path field that also accepts a folder dragged in from the file manager."""
+    dropped = Signal()
+
+    @staticmethod
+    def _folder(e) -> str:
+        paths = [u.toLocalFile() for u in e.mimeData().urls()]
+        return paths[0] if len(paths) == 1 and paths[0] and Path(paths[0]).is_dir() else ""
+
+    def dragEnterEvent(self, e) -> None:
+        if self._folder(e):
+            e.acceptProposedAction()
+        elif e.mimeData().hasUrls():
+            e.ignore()                      # a file, or several items: not a path to type into the field
+        else:
+            super().dragEnterEvent(e)
+
+    def dragMoveEvent(self, e) -> None:
+        if self._folder(e):
+            e.acceptProposedAction()
+        else:
+            super().dragMoveEvent(e)
+
+    def dropEvent(self, e) -> None:
+        folder = self._folder(e)
+        if not folder:
+            super().dropEvent(e)
+            return
+        self.setText(str(Path(folder)))
+        e.acceptProposedAction()
+        self.dropped.emit()
+
+
 class UploadDialog(QDialog):
     """The one place where uploading is approved. Mirrors the CLI's `upload --approve <PLAN ID>`."""
 
@@ -3719,10 +4664,9 @@ class UploadDialog(QDialog):
         self.setWindowTitle("Approve this upload")
         self.setMinimumWidth(620)
         g, plan = parent.gs, s.up_plan
-        n, cap, batch = s.up_waiting, int(g["upload_daily"]), int(g["upload_batch"])
+        n, cap, count = s.up_waiting, int(g["upload_daily"]), int(g["upload_count"])
         left = max(0, cap - s.up_today)
-        today = min(n, left)
-        days = (-(-n // max(1, cap))) if left == 0 else (1 if n <= left else 1 + -(-(n - left) // max(1, cap)))
+        today = min(n, left, count)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(26, 24, 26, 22)
         lay.setSpacing(14)
@@ -3733,9 +4677,7 @@ class UploadDialog(QDialog):
         grid.setVerticalSpacing(10)
         facts = [("Plan ID", s.up_plan_id), ("Folder", str(plan.get("folder", ""))),
                  ("Privacy", str(plan.get("privacy", "private"))), ("Videos to upload", str(n)),
-                 ("Today", f"{s.up_today} of {cap} used" + (f" \u00b7 sends up to {today}" if n else "")),
-                 ("Batches", f"{batch} at a time, {g['upload_pause']} s pause between batches"),
-                 ("Estimate", f"about {days} day{'s' if days != 1 else ''}" + (" (starting after the daily reset)" if left == 0 else ""))]
+                 ("Today", f"{s.up_today} of {cap} used" + (f" \u00b7 sends up to {today}" if n else ""))]
         for i, (k, v) in enumerate(facts):
             kl = label(k, "muted")
             kl.setMinimumHeight(22)
@@ -3747,7 +4689,8 @@ class UploadDialog(QDialog):
         lay.addWidget(card(grid, "cardflat", (16, 12, 16, 12)))
         lay.addWidget(label("HOW MUCH THIS RUN", "section"))
         self.r_test = QRadioButton("Test run \u2014 upload 1 video, then check it in YouTube Studio")
-        self.r_all = QRadioButton(f"Everything in the plan, {batch} at a time (stops at the daily cap; run again to continue)")
+        self.count = count
+        self.r_all = QRadioButton(f"Upload up to {count} video{'s' if count != 1 else ''} (never more than the daily cap)")
         (self.r_test if first_time else self.r_all).setChecked(True)
         lay.addWidget(self.r_test)
         lay.addWidget(self.r_all)
@@ -3756,11 +4699,15 @@ class UploadDialog(QDialog):
         lay.addWidget(self.retry)
         self.same_titles = QCheckBox("Also send files whose title already exists on my channel (normally held back so nothing is uploaded twice)")
         lay.addWidget(self.same_titles)
+        self.keep_going = QCheckBox("Keep going after the daily reset (keep this window open)")
+        self.keep_going.setToolTip("If the daily cap, the channel limit or the quota stops the upload, wait and run this "
+                                   "same approved plan again. Stop, closing the app or a changed plan cancels it.")
+        lay.addWidget(self.keep_going)
         note = label("Each file is moved into an \u201cuploaded\u201d folder inside your video folder as soon as YouTube has "
                      "accepted it, so you can keep it or delete it. Your channel needs full feature access (verified phone "
                      "number): without it YouTube\u2019s own daily upload limit is far lower than your cap and the run "
                      "stops early.", "faint", wrap=True)
-        note.setFont(ui_font(11))
+        note.setFont(ui_font(12))
         lay.addWidget(note)
         self.access = QCheckBox("My channel has full feature access (phone number verified)")
         verify = button("Verify now", "ghost", "external", "Opens youtube.com/verify")
@@ -3768,7 +4715,7 @@ class UploadDialog(QDialog):
         lay.addLayout(hbox(self.access, verify, None))
         self.ok = QCheckBox("I have looked over the list on the Upload page and approve it")
         lay.addWidget(self.ok)
-        self.go = button("Approve && upload", "success", "upload")
+        self.go = button("Approve && upload", "primary", "upload")
         self.go.setEnabled(False)
         cancel = button("Cancel", "ghost")
         for box in (self.access, self.ok):
@@ -3778,12 +4725,12 @@ class UploadDialog(QDialog):
         lay.addLayout(hbox(None, cancel, self.go, spacing=10))
 
     def options(self) -> dict:
-        return dict(limit=1 if self.r_test.isChecked() else 0, retry=self.retry.isChecked(),
-                    same_titles=self.same_titles.isChecked())
+        return dict(limit=1 if self.r_test.isChecked() else self.count, retry=self.retry.isChecked(),
+                    same_titles=self.same_titles.isChecked(), resume=self.keep_going.isChecked())
 
 
 class UploadPage(Page):
-    """Upload the videos of a folder 15 at a time (up to the daily cap), then file them into 'uploaded'."""
+    """Upload a chosen number of videos from a folder (up to the daily cap), then file them into 'uploaded'."""
 
     def __init__(self, win):
         super().__init__(win)
@@ -3805,13 +4752,10 @@ class UploadPage(Page):
         self.c_today = StatCard("Uploaded today", "check", "green")
         self.c_total = StatCard("Uploaded in total", "folder", "blue")
         self.c_fail = StatCard("Failed", "warn", "red")
-        cards = QHBoxLayout()
-        cards.setSpacing(14)
-        for c in (self.c_wait, self.c_today, self.c_total, self.c_fail):
-            cards.addWidget(c)
+        cards = stat_strip(self.c_wait, self.c_today, self.c_total, self.c_fail)
 
-        self.folder = QLineEdit(str(gs["upload_folder"]))
-        self.folder.setPlaceholderText("Folder with the videos to upload \u2026")
+        self.folder = FolderEdit(str(gs["upload_folder"]))
+        self.folder.setPlaceholderText("Drag a folder here, or press Browse")
         browse, opener = button("Browse", "", "folder"), button("Open", "ghost", "external", "Open the folder")
         browse.clicked.connect(self._browse)
         opener.clicked.connect(lambda: self.folder.text().strip() and open_path(Path(self.folder.text().strip())))
@@ -3821,22 +4765,25 @@ class UploadPage(Page):
         self.kids = QComboBox()
         for key, text in (("default", "Use my channel\u2019s default"), ("no", "No, not made for kids"), ("yes", "Yes, made for kids")):
             self.kids.addItem(text, key)
-        self.batch = QSpinBox()
-        self.batch.setRange(1, 50)
-        self.batch.setSuffix(" videos")
+        self.count = QSpinBox()
+        self.count.setRange(1, engine.UPLOAD_DAILY_LIMIT)
+        self.count.setSuffix(" videos")
         self.daily = QSpinBox()
         self.daily.setRange(1, 1000)
         self.daily.setSuffix(" per day")
-        self.pause = QSpinBox()
-        self.pause.setRange(0, 3600)
-        self.pause.setSuffix(" seconds")
-        self.fixdates = QCheckBox("Write dates in the title as YYYY MM DD (2026-12-13 \u2192 2026 12 13)")
+        self.mbps = QSpinBox()
+        self.mbps.setRange(0, 10000)
+        self.mbps.setSuffix(" Mbit/s")
+        self.mbps.setSpecialValueText("unlimited")
+        self.mbps.setToolTip("Slows the upload down so it does not use your whole connection. 0 = unlimited.")
+        self.from_modified = QCheckBox("Use each file\u2019s modified date as its title (files are not renamed)")
         for w in (self.privacy, self.kids):
             w.currentIndexChanged.connect(self._store)
-        for w in (self.batch, self.daily, self.pause):
+        for w in (self.count, self.daily, self.mbps):
             w.valueChanged.connect(self._store)
         self.folder.editingFinished.connect(self._store)
-        self.fixdates.toggled.connect(self._store)
+        self.folder.dropped.connect(self._store)
+        self.from_modified.toggled.connect(self._store)
         g = QGridLayout()
         g.setHorizontalSpacing(16)
         g.setVerticalSpacing(10)
@@ -3845,18 +4792,26 @@ class UploadPage(Page):
         g.addWidget(label("Folder"), 0, 0)
         g.addLayout(hbox(self.folder, browse, opener, spacing=8), 0, 1, 1, 3)
         for r, (left, right) in enumerate((((" Privacy", self.privacy), ("Made for kids", self.kids)),
-                                           (("Batch size", self.batch), ("Daily cap", self.daily)),
-                                           (("Pause between batches", self.pause), None)), 1):
+                                           (("Videos per run", self.count), ("Daily cap", self.daily))), 1):
             g.addWidget(label(left[0].strip()), r, 0)
             g.addWidget(left[1], r, 1)
             if right:
                 g.addWidget(label(right[0]), r, 2)
                 g.addWidget(right[1], r, 3)
-        g.addWidget(self.fixdates, 3, 2, 1, 2)
-        note = label("The titles come from the file names, and this tool sorts by the YYYY MM DD date in the title, so name files "
+        g.addWidget(self.from_modified, 3, 0, 1, 4)
+        g.addWidget(label("Max upload speed"), 4, 0)
+        g.addWidget(self.mbps, 4, 1)
+        self.description = QPlainTextEdit()
+        self.description.setPlaceholderText("Description for every video (optional). A video\u2019s own .txt file replaces it.")
+        self.description.setTabChangesFocus(True)
+        self.description.setFixedHeight(96)
+        self.description.textChanged.connect(self._store)
+        g.addWidget(label("Description"), 5, 0, Qt.AlignTop)
+        g.addWidget(self.description, 5, 1, 1, 3)
+        note = label("Unless the box above is ticked, titles come from the file names, and this tool sorts by the YYYY MM DD date in the title, so name files "
                      "like \u201c2026 12 13 Family trip.mp4\u201d. Only files directly in the folder are uploaded, never sub-folders.",
                      "faint", wrap=True)
-        note.setFont(ui_font(11))
+        note.setFont(ui_font(12))
         box = QVBoxLayout()
         box.setSpacing(12)
         box.addLayout(g)
@@ -3881,20 +4836,19 @@ class UploadPage(Page):
         for c, w in ((0, 50), (1, 100), (3, 90), (4, 110)):
             hh.setSectionResizeMode(c, QHeaderView.Fixed)
             self.table.setColumnWidth(c, w)
-        self.empty = label("Choose a folder and press \u201cScan folder\u201d to see what would be uploaded.", "muted")
-        self.empty.setAlignment(Qt.AlignCenter)
+        self.empty = EmptyState("upload", "Nothing scanned yet", "Choose a folder and press \u201cScan folder\u201d to see what would be uploaded.")
 
         inner = QWidget()
         lay = QVBoxLayout(inner)
-        lay.setContentsMargins(30, 26, 30, 22)
-        lay.setSpacing(14)
-        lay.addLayout(self.header("Upload", "Upload a folder of videos 15 at a time, up to the daily cap"))
+        lay.setContentsMargins(32, 24, 32, 24)
+        lay.setSpacing(16)
+        lay.addLayout(self.header("Upload", "Upload videos from a folder, up to the daily cap"))
         lay.addWidget(warn)
-        lay.addLayout(cards)
+        lay.addWidget(cards)
         lay.addWidget(card(box))
         lay.addLayout(hbox(self.scan_btn, self.go_btn, self.status, None, spacing=10))
         lay.addWidget(self.table)
-        lay.addWidget(self.empty)
+        lay.addWidget(self.empty, 1)
         self.table.setMinimumHeight(260)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -3906,10 +4860,11 @@ class UploadPage(Page):
         self.folder.setText(str(gs["upload_folder"]))
         self.privacy.setCurrentIndex(max(0, self.privacy.findData(gs["upload_privacy"])))
         self.kids.setCurrentIndex(max(0, self.kids.findData(gs["upload_kids"])))
-        self.batch.setValue(int(gs["upload_batch"]))
+        self.count.setValue(int(gs["upload_count"]))
+        self.description.setPlainText(str(gs["upload_description"]))
         self.daily.setValue(int(gs["upload_daily"]))
-        self.pause.setValue(int(gs["upload_pause"]))
-        self.fixdates.setChecked(bool(gs["upload_fix_dates"]))
+        self.mbps.setValue(int(gs["upload_mbps"]))
+        self.from_modified.setChecked(bool(gs["upload_from_modified"]))
         self._building = False
 
     def _browse(self) -> None:
@@ -3924,8 +4879,9 @@ class UploadPage(Page):
             return
         gs = self.win.gs
         gs.update(upload_folder=self.folder.text().strip(), upload_privacy=self.privacy.currentData(),
-                  upload_kids=self.kids.currentData(), upload_batch=self.batch.value(), upload_daily=self.daily.value(),
-                  upload_pause=self.pause.value(), upload_fix_dates=self.fixdates.isChecked())
+                  upload_kids=self.kids.currentData(), upload_count=self.count.value(),
+                  upload_description=self.description.toPlainText(), upload_daily=self.daily.value(),
+                  upload_mbps=self.mbps.value(), upload_from_modified=self.from_modified.isChecked())
         gs.save()
         if self.win.snap:
             self.refresh(self.win.snap)
@@ -3939,7 +4895,9 @@ class UploadPage(Page):
         self.c_fail.set_value(s.up_failed, "retry from the dialog")
         plan = s.up_plan
         stale = bool(plan) and (str(plan.get("folder", "")) != str(Path(self.folder.text().strip() or ".").expanduser().resolve())
-                                or plan.get("privacy") != gs["upload_privacy"] or plan.get("made_for_kids") != gs["upload_kids"])
+                                or plan.get("privacy") != gs["upload_privacy"] or plan.get("made_for_kids") != gs["upload_kids"]
+                                or plan.get("title_from_modified", False) != gs["upload_from_modified"]
+                                or plan.get("description", "") != engine.clean_description(gs["upload_description"]))
         self.go_btn.setEnabled(bool(plan) and not stale and (s.up_waiting + s.up_failed) > 0 and s.client_ok)
         if not plan:
             self.status.setText("")
@@ -4080,8 +5038,8 @@ class ToolkitPage(Page):
         self.out.setPlaceholderText("Pick a folder and press Preview. Nothing changes until you press Apply.")
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(30, 26, 30, 22)
-        lay.setSpacing(14)
+        lay.setContentsMargins(32, 24, 32, 24)
+        lay.setSpacing(16)
         lay.addLayout(self.header("Toolkit", "Clean up photo and video folders: duplicates, names and dates"))
         lay.addWidget(card(box))
         lay.addWidget(self.out, 1)
@@ -4293,7 +5251,7 @@ class UpdateWidget(QFrame):
         self.progressed.connect(lambda v: self.bar.setValue(int(v * 1000)))
 
     def current(self) -> str:
-        # Releases are tagged with the engine version (v1.32), so that is what gets compared. (It used to compare the
+        # Releases are tagged with the engine version (v1.4), so that is what gets compared. (It used to compare the
         # GUI version, 2.0.0, against v1.x tags, which made every release look older than the installed program.)
         return updater.installed_version(HERE, str(engine.__version__))
 
@@ -4393,11 +5351,12 @@ class UpdateWidget(QFrame):
 
 
 class MainWindow(QMainWindow):
-    PAGES = [("dashboard", "Dashboard", "dashboard"), ("playlist", "Playlist", "playlist"), ("review", "Review", "review"),
-             ("console", "Console", "console"), ("reports", "Reports", "report"), ("upload", "Upload", "upload"),
-             ("toolkit", "Toolkit", "folder"),
-             ("setup", "Setup", "setup"),
-             ("settings", "Settings", "settings")]
+    PAGES = [("dashboard", "Dashboard", "dashboard"), ("playlist", "Playlist", "playlist"), ("upload", "Upload", "upload"),
+             ("review", "Review", "review"),
+             ("coverage", "Coverage", "heatmap"), ("onthisday", "On this day", "calendar"),
+             ("reports", "Reports", "report"), ("console", "Console", "console"),
+             ("toolkit", "Toolkit", "folder"), ("setup", "Setup", "setup"), ("settings", "Settings", "settings")]
+    GROUPS = {"dashboard": "ARCHIVE", "coverage": "EXPLORE", "reports": "ACTIVITY", "toolkit": "SYSTEM"}
 
     def __init__(self, gs: GuiSettings):
         super().__init__()
@@ -4426,36 +5385,48 @@ class MainWindow(QMainWindow):
         logo = QLabel()
         logo.setPixmap(app_icon().pixmap(40, 40))
         title = label("Chrono Archive", obj="h2")
-        sub = label("Mission control", "faint")
-        sub.setFont(ui_font(12))
-        sl.addLayout(hbox(10, logo, vbox(title, sub, spacing=0), None, spacing=10, margins=(10, 0, 0, 0)))
+        sl.addLayout(hbox(10, logo, title, None, spacing=10, margins=(10, 0, 0, 0)))
         sl.addSpacing(16)
         self.grp = QButtonGroup(self)
+        nav_box = QWidget()
+        nav_box.setObjectName("navbox")
+        nl = QVBoxLayout(nav_box)
+        nl.setContentsMargins(0, 0, 0, 0)
+        nl.setSpacing(3)
         for key, text, icon in self.PAGES:
             b = NavButton(icon, text)
             b.clicked.connect(lambda _c=False, k=key: self.goto(k))
             self.grp.addButton(b)
             self.nav[key] = b
-            sl.addWidget(b)
-            if key == "reports":
-                sl.addSpacing(8)
-        sl.addSpacing(10)
-        sl.addWidget(CreditsCard())                        # "Built by @quonkies", right under the buttons
-        sl.addStretch()
+            if key in self.GROUPS:
+                heading = label(self.GROUPS[key], "section")
+                heading.setContentsMargins(26, 10, 0, 2)
+                nl.addWidget(heading)
+            nl.addWidget(b)
+        nl.addSpacing(10)
+        nl.addWidget(CreditsCard())                        # "Built by @quonkies", right under the buttons
+        nl.addStretch()
+        nav_area = QScrollArea()
+        nav_area.setObjectName("navscroll")
+        nav_area.setWidgetResizable(True)
+        nav_area.setFrameShape(QFrame.NoFrame)
+        nav_area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        nav_area.setWidget(nav_box)
+        sl.addWidget(nav_area, 1)
         self.job_pill = Pill("Idle", "faint")
         self.theme_btn = button("", "ghost", "sun", "Toggle dark / light  (Ctrl+T)")
         self.theme_btn.clicked.connect(lambda: self.set_theme("light" if T.name == "dark" else "dark"))
         sl.addLayout(hbox(10, self.job_pill, None, self.theme_btn, spacing=6))
         eng_v = ".".join(str(engine.__version__).split(".")[:2])          # 1.1.0 -> 1.1
-        gui_v = str(GUI_VERSION).split(".")[0]                             # 2.0.0 -> 2
+        gui_v = ".".join(str(GUI_VERSION).split(".")[:2])          # 2.5.0 -> 2.5
         ver = label(f"GUI v{gui_v}  \u00b7  engine v{eng_v}", "faint")
-        ver.setFont(ui_font(11))
+        ver.setFont(ui_font(12))
         sl.addWidget(ver, 0, Qt.AlignHCenter)
         self.updater = UpdateWidget(self)
         sl.addWidget(self.updater)
 
         for cls, key in ((DashboardPage, "dashboard"), (PlaylistPage, "playlist"), (ReviewPage, "review"),
-                         (ConsolePage, "console"), (ReportsPage, "reports"), (UploadPage, "upload"), (ToolkitPage, "toolkit"), (SetupPage, "setup"), (SettingsPage, "settings")):
+                         (ConsolePage, "console"), (ReportsPage, "reports"), (UploadPage, "upload"), (ToolkitPage, "toolkit"), (OnThisDayPage, "onthisday"), (CoveragePage, "coverage"), (SetupPage, "setup"), (SettingsPage, "settings")):
             pg = cls(self)
             self.pages[key] = pg
             self.stack.addWidget(pg)
@@ -4467,7 +5438,7 @@ class MainWindow(QMainWindow):
 
         self.toast_w = Toast(root)
         self.confetti = Confetti(root)
-        for i, (key, _t, _i) in enumerate(self.PAGES, 1):
+        for i, (key, _t, _i) in enumerate(self.PAGES[:9], 1):            # Ctrl+1..9 follow the sidebar order
             QShortcut(QKeySequence(f"Ctrl+{i}"), self, activated=lambda k=key: self.goto(k))
         QShortcut(QKeySequence("F5"), self, activated=self.refresh)
         QShortcut(QKeySequence("Ctrl+R"), self, activated=self.start_sync)
@@ -4653,6 +5624,101 @@ class MainWindow(QMainWindow):
     def _browser(self) -> list:
         return [] if self.gs["open_browser"] else ["--no-browser"]
 
+    # ---- opt-in auto-resume: wait for the daily reset, then run the SAME approved command again --------------------
+    resume_ctx = None                  # what was approved (only set when the person ticked "Keep going ...")
+    _resume_timer = None
+    _resume_deadline = 0.0
+    _resume_reason = ""
+    _resume_ticks = 0
+
+    def resume_waiting(self) -> bool:
+        return self.resume_ctx is not None and self._resume_timer is not None and self._resume_timer.isActive()
+
+    def _plan_id_on_disk(self, kind: str) -> str:
+        """The plan ID in the plan file right now ('' if unreadable, which counts as 'changed')."""
+        try:
+            st = self.snap.st
+            return (engine.read_json(st.plan if kind == "apply" else st.upload_plan) or {}).get("plan_id", "")
+        except Exception:
+            return ""
+
+    def _consider_resume(self, kind: str) -> None:
+        """Called when a job has finished: decide (engine.resume_decision) whether to wait and carry on."""
+        ctx, s = self.resume_ctx, self.snap
+        if not ctx or ctx["kind"] != kind or not s:
+            return
+        runs = s.runs if kind == "apply" else s.up_runs
+        t0 = self.run_ctx["t0"]
+        run = next((r for r in reversed(runs) if (parse_iso(r.get("started", "")) or t0) >= t0 - dt.timedelta(seconds=3)), None)
+        try:
+            state = engine.load_upload_state(s.st.upload_state) if kind == "upload" else None
+            ok, wait, why = engine.resume_decision(kind, (run or {}).get("stop_reason", ""), ctx["approve"],
+                                                   self._plan_id_on_disk(kind), dt.datetime.now(dt.timezone.utc), state)
+        except Exception:
+            ok, wait, why = False, 0, ""
+        if not ok:
+            self.resume_ctx = None
+            return
+        if kind == "upload" and "--limit" in ctx["argv"]:     # "videos per run" covers the resumed part too
+            i = ctx["argv"].index("--limit") + 1
+            left = int(ctx["argv"][i]) - (run or {}).get("uploaded", 0) - (run or {}).get("failed", 0)
+            if left <= 0:
+                self.resume_ctx = None
+                return
+            ctx["argv"][i], ctx["limit"] = str(left), left
+        self._resume_reason, self._resume_deadline, self._resume_ticks = (run or {}).get("stop_reason", ""), time.monotonic() + wait, 0
+        if self._resume_timer is None:
+            self._resume_timer = QTimer(self)
+            self._resume_timer.timeout.connect(self._resume_tick)
+        con = self.pages["console"]
+        con.stop_btn.show()
+        con.stop_btn.setEnabled(True)
+        con.stop_btn.setText("Cancel waiting")
+        con.sub.setText(f"Waiting for {why}. Keep this window open: it continues by itself with the same approved plan. "
+                        "Stop cancels.")
+        self._resume_timer.start(1000)
+        self._resume_tick()
+
+    def _resume_tick(self) -> None:
+        ctx, con = self.resume_ctx, self.pages["console"]
+        if ctx is None:                                     # another job was started meanwhile: the opt-in is gone
+            self._resume_timer.stop()
+            return
+        self._resume_ticks += 1
+        if self._resume_ticks % 15 == 0 and self._plan_id_on_disk(ctx["kind"]).lower() != ctx["approve"].lower():
+            self._cancel_resume("The plan changed since you approved it.")
+            return
+        left = int(self._resume_deadline - time.monotonic())
+        if left > 0:
+            con.pill.set(f"Resuming in {left // 3600}:{left % 3600 // 60:02d}:{left % 60:02d}", "amber")
+            self.job_pill.set("Waiting", "amber")
+            return
+        self._resume_timer.stop()
+        if self.job and self.job.isRunning():
+            self._cancel_resume("Another job is running.")
+            return
+        try:                                                 # the decision is taken again: still the same plan?
+            state = engine.load_upload_state(self.snap.st.upload_state) if ctx["kind"] == "upload" else None
+            ok = engine.resume_decision(ctx["kind"], self._resume_reason, ctx["approve"], self._plan_id_on_disk(ctx["kind"]),
+                                        dt.datetime.now(dt.timezone.utc), state)[0]
+        except Exception:
+            ok = False
+        if not ok:
+            self._cancel_resume("The plan changed since you approved it.")
+            return
+        self.start_job(ctx["kind"], ctx["text"].replace(" (resumed)", "") + " (resumed)", ctx["argv"], ctx["determinate"],
+                       ctx["limit"], show_console=False, resume=True)
+
+    def _cancel_resume(self, why: str = "") -> None:
+        was = self.resume_ctx is not None
+        self.resume_ctx = None
+        if self._resume_timer is not None:
+            self._resume_timer.stop()
+        if was and why:
+            self.pages["console"].finish("Stopped", "muted")
+            self.job_pill.set("Idle", "faint")
+            self.toast("info", "Auto-resume cancelled", why + " Nothing more will run by itself.")
+
     def busy(self) -> bool:
         if self.job and self.job.isRunning():
             self.toast("warn", "Something is already running", self.job.label_text, "Show", lambda: self.goto("console"), ms=4000)
@@ -4660,9 +5726,14 @@ class MainWindow(QMainWindow):
         return False
 
     def start_job(self, kind: str, text: str, argv: list, determinate: bool = False, limit: int = 0,
-                  show_console: bool = True) -> None:
+                  show_console: bool = True, resume: bool = False) -> None:
         if self.busy():
             return
+        # Opt-in auto-resume: remember exactly what was approved (the same command, the same --approve ID). Any job
+        # started without the opt-in clears it.
+        self.resume_ctx = (dict(kind=kind, text=text, argv=list(argv), determinate=determinate, limit=limit,
+                                approve=argv[argv.index("--approve") + 1])
+                           if resume and "--approve" in argv else None)
         self.run_ctx = dict(kind=kind, total=0, done=0, limit=limit, failed=0, added=0, moved=0, t0=dt.datetime.now(dt.timezone.utc),
                             stopping=False, units0=self.snap.quota_used if self.snap else 0)
         con = self.pages["console"]
@@ -4716,7 +5787,8 @@ class MainWindow(QMainWindow):
             argv.append("--retry-failed")
         if self.gs["use_playlist"]:
             argv += ["--use-playlist", self.gs["use_playlist"]]
-        self.start_job("apply", "Apply \u00b7 " + (f"{o['limit']} operations" if o["limit"] else "full plan"), argv, True, o["limit"])
+        self.start_job("apply", "Apply \u00b7 " + (f"{o['limit']} operations" if o["limit"] else "full plan"), argv, True, o["limit"],
+                       resume=o["resume"])
 
     def start_upload_scan(self) -> None:
         g = self.gs
@@ -4725,9 +5797,9 @@ class MainWindow(QMainWindow):
             self.toast("warn", "Choose the folder with your videos", "Use Browse on the Upload page.")
             return
         argv = ["upload-scan", "--folder", folder, "--privacy", g["upload_privacy"], "--made-for-kids", g["upload_kids"],
-                "--batch-size", str(g["upload_batch"]), "--daily-limit", str(g["upload_daily"])] + self._common()
-        if not g["upload_fix_dates"]:
-            argv.append("--no-title-fix")
+                f"--description={g['upload_description']}", "--daily-limit", str(g["upload_daily"])] + self._common()
+        if g["upload_from_modified"]:
+            argv.append("--title-from-modified")
         self.start_job("upload-scan", "Upload \u00b7 scan folder", argv, show_console=False)
 
     def start_upload(self) -> None:
@@ -4745,17 +5817,21 @@ class MainWindow(QMainWindow):
         if dlg.exec() != QDialog.Accepted:
             return
         o, g = dlg.options(), self.gs
-        argv = ["upload", "--approve", s.up_plan_id, "--batch-size", str(g["upload_batch"]), "--daily-limit", str(g["upload_daily"]),
-                "--batch-pause", str(g["upload_pause"])] + self._common() + self._browser()
+        argv = ["upload", "--approve", s.up_plan_id, "--daily-limit", str(g["upload_daily"]),
+                "--max-mbps", str(g["upload_mbps"])] + self._common() + self._browser()
         if o["limit"]:
             argv += ["--limit", str(o["limit"])]
         if o["retry"]:
             argv.append("--retry-failed")
         if o["same_titles"]:
             argv.append("--allow-existing-titles")
-        self.start_job("upload", "Upload \u00b7 " + ("1 test video" if o["limit"] else "full plan"), argv, True, o["limit"])
+        self.start_job("upload", "Upload \u00b7 " + ("1 test video" if o["limit"] == 1 else f"up to {o['limit']} videos"), argv, True, o["limit"],
+                       resume=o["resume"])
 
     def stop_job(self) -> None:
+        if self.resume_waiting():
+            self._cancel_resume("You pressed Stop.")
+            return
         if self.job and self.job.isRunning():
             self.run_ctx["stopping"] = True
             self.job.request_stop()
@@ -4768,8 +5844,7 @@ class MainWindow(QMainWindow):
     _RE_PLAN = re.compile(r"to add:\s*(\d+)\s+to move:\s*(\d+)(?:\s+duplicates to remove:\s*(\d+))?")
     _RE_URL = re.compile(r"(https://accounts\.google\.com/\S+)")
     _RE_UPLOADED = re.compile(r"^\[(\d+)\]\s+uploaded\s")
-    _RE_UP_PLAN = re.compile(r"to upload:\s*(\d+)\s+batch size:\s*\d+\s+daily cap:\s*(\d+)\s+already used today:\s*(\d+)")
-    _RE_BATCH = re.compile(r"^---\s+Batch\s+(\d+):")
+    _RE_UP_PLAN = re.compile(r"to upload:\s*(\d+)\s+daily cap:\s*(\d+)\s+already used today:\s*(\d+)")
 
     def on_line(self, line: str) -> None:
         con, ctx = self.pages["console"], self.run_ctx
@@ -4791,15 +5866,12 @@ class MainWindow(QMainWindow):
             ctx["used0"] = used
             ctx["total"] = min(n, max(0, cap - used), ctx["limit"] or n)
             con.set_progress(0, ctx["total"])
-            con.set_counts(units=used)
+            con.set_counts(moved=ctx["total"], units=used)
         if self._RE_UPLOADED.match(line):
             ctx["done"] += 1
             ctx["added"] += 1
             con.set_counts(added=ctx["added"], units=ctx.get("used0", 0) + ctx["done"] + ctx["failed"])
             con.set_progress(ctx["done"], ctx["total"])
-        m = self._RE_BATCH.match(line)
-        if m:
-            con.set_counts(moved=int(m.group(1)))
         if "FAILED " in line and line.lstrip().startswith("FAILED"):
             ctx["failed"] += 1
             con.set_counts(failed=ctx["failed"])
@@ -4814,7 +5886,10 @@ class MainWindow(QMainWindow):
         s, kind = self.snap, ctx.get("kind")
         self.job_pill.set("Idle", "faint")
         stopped = ctx.get("stopping")
+        if kind in ("apply", "upload", "sync") and not self.isActiveWindow():
+            QApplication.alert(self, 0)                         # taskbar button flashes until the person comes back
         if stopped:
+            self.resume_ctx = None                              # Stop always cancels the auto-resume
             con.finish("Stopped", "muted")
             self.toast("info", "Stopped safely", "Progress is saved. Run it again to continue where it stopped.")
             return
@@ -4857,7 +5932,7 @@ class MainWindow(QMainWindow):
             if run:
                 text, key = STOP_TEXT.get(run.get("stop_reason", ""), ("Finished", "muted"))
                 con.finish(text, key)
-                con.set_counts(added=run.get("uploaded", 0), failed=run.get("failed", 0), moved=run.get("batches", 0), units=s.up_today)
+                con.set_counts(added=run.get("uploaded", 0), failed=run.get("failed", 0), moved=ctx["total"], units=s.up_today)
                 n, why = run.get("uploaded", 0), run.get("stop_reason", "")
                 if why == "complete" and not s.up_failed:
                     self.toast("success", "All videos uploaded", f"{n} uploaded. Originals are in the 'uploaded' folder. "
@@ -4890,6 +5965,8 @@ class MainWindow(QMainWindow):
             else:
                 self._failed(code, con)
         self.pages["setup"].refresh(s)
+        if kind in ("apply", "upload"):
+            self._consider_resume(kind)
 
     def _failed(self, code: int, con) -> None:
         if code == engine.EXIT_INCOMPLETE:
@@ -4901,6 +5978,7 @@ class MainWindow(QMainWindow):
                        "Read the message in the console; nothing further was changed.", "See console", lambda: self.goto("console"))
 
     def closeEvent(self, e) -> None:
+        self._cancel_resume()                                   # closing the app cancels a pending auto-resume
         if self.job and self.job.isRunning():
             if QMessageBox.question(self, "Quit while running?", "A command is still running. Stop it safely and quit?") != QMessageBox.Yes:
                 e.ignore()

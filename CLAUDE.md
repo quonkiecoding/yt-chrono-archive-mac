@@ -19,7 +19,7 @@ channel, ordered by the date written in each video's **title** (`YYYY MM DD ...`
 
 ```bash
 pip install -r requirements.txt pytest
-python -m pytest tests                       # all 134 tests, offline, no credentials needed
+python -m pytest tests                       # all 255 tests, offline, no credentials needed
 python yt_chrono_archive.py doctor           # environment check
 python yt_chrono_archive_gui.py              # launch the GUI
 ```
@@ -54,5 +54,5 @@ python yt_chrono_archive_gui.py              # launch the GUI
 - Behavior changes need tests. The reorder engine has randomized tests; keep them deterministic (seeded).
 - Don't hit the network from tests. Use the fake API in `tests/`.
 - The title date format is space-separated because YouTube strips dashes from titles. Overrides use `YYYY-MM-DD`.
-- The bundled Inter font is under the SIL OFL; keep `assets/fonts/Inter-LICENSE.txt`.
+- The bundled Source Sans 3 font is under the SIL OFL; keep `assets/fonts/SourceSans3-LICENSE.txt`.
 - Releases are cut by the maintainer. Don't create tags, releases or version bumps unless asked.

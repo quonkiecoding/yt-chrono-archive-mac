@@ -35,5 +35,5 @@ coll = COLLECT(exe, a.binaries, a.datas, name=APP_NAME)
 app = BUNDLE(coll, name=APP_NAME + ".app", icon=str(ICON) if ICON.exists() else None,
              bundle_identifier="io.github.yt-chrono-archive",
              info_plist={"CFBundleName": APP_NAME, "CFBundleDisplayName": APP_NAME,
-                         "CFBundleShortVersionString": "2.0.0", "NSHighResolutionCapable": True,
+                         "CFBundleShortVersionString": "2.5.0", "NSHighResolutionCapable": True,
                          "LSMinimumSystemVersion": "12.0"})

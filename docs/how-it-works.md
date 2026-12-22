@@ -50,7 +50,7 @@ locally and checked (right final order, nothing lost or duplicated) before the f
 All offline, using a fake YouTube API: no network, no credentials.
 
 ```bash
-python -m pytest tests          # 108 tests
+python -m pytest tests          # 255 tests
 ```
 
 | File | Covers |
@@ -59,7 +59,7 @@ python -m pytest tests          # 108 tests
 | `test_integration.py` | scan → apply → verify → report, quota, retries, CLI |
 | `test_reorder.py` | the reorder engine, including 400 random playlists |
 | `test_sync_integration.py` | older-dated inserts, in-place moves, resume, quota, duplicates, approval codes, backups |
-| `test_upload.py` | folder scan, titles, approval, batches of 15, the daily cap, the channel limit, failures, moving files |
+| `test_upload.py` | folder scan, titles, approval, the daily cap, the channel limit, failures, moving files |
 
 **What the tests can't prove:** they run against a model of the API built from Google's documentation. The runtime
 checks above are what protect you from any difference in the real service, which is why the first real run should be

@@ -1,6 +1,8 @@
-"""Offline tests for the uploader (upload-scan / upload): batches of 15, the daily cap, the channel's own limit,
+"""Offline tests for the uploader (upload-scan / upload): uploads one by one, the daily cap, the channel's own limit,
 failure handling and moving finished files into the 'uploaded' sub-folder. A fake YouTube; no network."""
+import os
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -59,11 +61,19 @@ class FakeUploadYouTube(FakeYouTube):
         return super()._channels_list(part, mine)
 
 
+def age(path: Path, seconds: float = 3600) -> None:
+    """Make a file look old: upload-scan skips files modified in the last 60 s (they may still be being written)."""
+    t = time.time() - seconds
+    os.utime(path, (t, t))
+
+
 def make_folder(root: Path, n: int, start_day: int = 1, ext: str = ".mp4") -> Path:
     folder = root / "videos"
     folder.mkdir(parents=True)
     for i in range(n):
-        (folder / f"2026-01-{start_day + i % 28:02d} clip {i:03d}{ext}").write_bytes(b"x" * (10 + i))
+        f = folder / f"2026-01-{start_day + i % 28:02d} clip {i:03d}{ext}"
+        f.write_bytes(b"x" * (10 + i))
+        age(f)
     return folder
 
 
@@ -92,10 +102,13 @@ def test_scan_ignores_subfolders_and_non_videos_and_sorts_by_title_date(tmp_path
     (folder / "uploaded").mkdir(parents=True)
     (folder / "uploaded" / "2020-01-01 old.mp4").write_bytes(b"1")
     (folder / "2026-03-02 b.mp4").write_bytes(b"1")
+    age((folder / "2026-03-02 b.mp4"))
     (folder / "2026-03-01 a.mov").write_bytes(b"1")
+    age((folder / "2026-03-01 a.mov"))
     (folder / "notes.txt").write_bytes(b"1")
     (folder / "empty.mp4").write_bytes(b"")
     (folder / "no date here.mp4").write_bytes(b"1")
+    age((folder / "no date here.mp4"))
     items = app.scan_upload_folder(folder)
     assert [i.name for i in items] == ["2026-03-01 a.mov", "2026-03-02 b.mp4", "no date here.mp4"]
     assert items[0].title == "2026 03 01 a" and items[0].warning == ""
@@ -119,6 +132,7 @@ def test_plan_id_depends_on_files_and_privacy(tmp_path=TMP / "_u4"):
     other = app.run_upload_scan(st, folder, privacy="public")
     assert other["plan_id"] != plan["plan_id"]
     (folder / "2026-02-01 new.mp4").write_bytes(b"zz")
+    age((folder / "2026-02-01 new.mp4"))
     assert app.run_upload_scan(st, folder)["plan_id"] != plan["plan_id"]
 
 
@@ -146,13 +160,12 @@ def test_read_only_connection_cannot_upload(tmp_path=TMP / "_u7"):
         gw.upload_video(folder / sorted(p.name for p in folder.iterdir())[0], title="t")
 
 
-# ---- batches, daily cap ---------------------------------------------------------------------------
-def test_full_run_in_batches_of_15_moves_files_and_logs(tmp_path=TMP / "_u8"):
+# ---- daily cap ---------------------------------------------------------------------------
+def test_full_run_moves_files_and_logs(tmp_path=TMP / "_u8"):
     st, folder, plan, yt, gw, sleeps = setup(tmp_path, 40)
-    res = app.run_upload(gw, st, approve=plan["plan_id"], batch_pause=7)
-    assert (res.uploaded, res.batches, res.stop_reason, res.remaining) == (40, 3, "complete", 0)
+    res = app.run_upload(gw, st, approve=plan["plan_id"])
+    assert (res.uploaded, res.stop_reason, res.remaining) == (40, "complete", 0)
     assert len(yt.uploaded) == 40
-    assert [p for p in sleeps if p == 7] == [7, 7]                       # a pause between batches, none after the last
     assert not [p for p in folder.iterdir() if p.is_file()]              # everything moved out
     assert len(list((folder / "uploaded").iterdir())) == 40
     rows = st.upload_log.read_text(encoding="utf-8").splitlines()
@@ -160,24 +173,10 @@ def test_full_run_in_batches_of_15_moves_files_and_logs(tmp_path=TMP / "_u8"):
     assert app.load_upload_state(st.upload_state)["count"]["attempts"] == 40
 
 
-def test_batch_sizes_are_15_15_10(tmp_path=TMP / "_u9", capsys=None):
-    st, folder, plan, yt, gw, _ = setup(tmp_path, 40)
-    seen = []
-    orig = gw.upload_video
-
-    def spy(*a, **k):
-        seen.append(len(seen))
-        return orig(*a, **k)
-    gw.upload_video = spy
-    app.run_upload(gw, st, approve=plan["plan_id"], batch_size=15)
-    state = app.read_json(st.upload_state)
-    assert state["runs"][-1]["batches"] == 3 and len(seen) == 40
-
-
-def test_daily_cap_stops_mid_batch_and_resumes_next_day(tmp_path=TMP / "_u10", monkeypatch=None):
+def test_daily_cap_stops_mid_run_and_resumes_next_day(tmp_path=TMP / "_u10", monkeypatch=None):
     st, folder, plan, yt, gw, _ = setup(tmp_path, 40)
     res = app.run_upload(gw, st, approve=plan["plan_id"], daily_limit=20)
-    assert (res.uploaded, res.batches, res.stop_reason, res.remaining) == (20, 2, "daily_limit", 20)   # 15 + 5
+    assert (res.uploaded, res.stop_reason, res.remaining) == (20, "daily_limit", 20)
     assert len(list((folder / "uploaded").iterdir())) == 20 and len([p for p in folder.iterdir() if p.is_file()]) == 20
     again = app.run_upload(gw, st, approve=plan["plan_id"], daily_limit=20)           # same day: nothing more
     assert again.uploaded == 0 and again.stop_reason == "daily_limit" and len(yt.uploaded) == 20
@@ -192,8 +191,8 @@ def test_daily_cap_stops_mid_batch_and_resumes_next_day(tmp_path=TMP / "_u10", m
 
 def test_default_daily_cap_is_100(tmp_path=TMP / "_u11"):
     st, folder, plan, yt, gw, sleeps = setup(tmp_path, 120)
-    res = app.run_upload(gw, st, approve=plan["plan_id"], batch_pause=0)
-    assert res.uploaded == 100 and res.stop_reason == "daily_limit" and res.remaining == 20 and res.batches == 7
+    res = app.run_upload(gw, st, approve=plan["plan_id"])
+    assert res.uploaded == 100 and res.stop_reason == "daily_limit" and res.remaining == 20
 
 
 def test_limit_option(tmp_path=TMP / "_u12"):
@@ -229,7 +228,7 @@ def test_three_failures_in_a_row_stop_and_files_stay(tmp_path=TMP / "_u14"):
     assert retried.uploaded == 3 and len(yt.uploaded) == 8
 
 
-def test_one_failure_does_not_stop_the_batch(tmp_path=TMP / "_u15"):
+def test_one_failure_does_not_stop_the_run(tmp_path=TMP / "_u15"):
     st, folder, plan, yt, gw, _ = setup(tmp_path, 5)
     yt.upload_script[plan["files"][1]["title"]] = [FakeHttpError(400, "invalidVideoMetadata", "bad")]
     res = app.run_upload(gw, st, approve=plan["plan_id"])
@@ -257,6 +256,7 @@ def test_name_collision_in_uploaded_folder_is_never_overwritten(tmp_path=TMP / "
     (folder / "uploaded").mkdir(parents=True)
     (folder / "uploaded" / "2026-01-01 a.mp4").write_bytes(b"OLD")
     (folder / "2026-01-01 a.mp4").write_bytes(b"NEW")
+    age((folder / "2026-01-01 a.mp4"))
     plan = app.run_upload_scan(st, folder)
     gw = app.YouTubeGateway(FakeUploadYouTube(), allow_writes=True, sleep=lambda s: None)
     assert app.run_upload(gw, st, approve=plan["plan_id"]).uploaded == 1
@@ -281,6 +281,7 @@ def test_failed_move_is_recorded_and_never_reuploaded(tmp_path=TMP / "_u19"):
 def test_files_added_or_changed_after_the_dry_run_are_left_alone(tmp_path=TMP / "_u20"):
     st, folder, plan, yt, gw, _ = setup(tmp_path, 3)
     (folder / "2026-05-05 late addition.mp4").write_bytes(b"new")
+    age((folder / "2026-05-05 late addition.mp4"))
     changed = folder / plan["files"][0]["name"]
     changed.write_bytes(b"different size now")
     res = app.run_upload(gw, st, approve=plan["plan_id"])
@@ -334,7 +335,7 @@ def test_cli_scan_then_upload_end_to_end(tmp_path=TMP / "_u25"):
     real = app.connect
     app.connect = lambda st_, *, write, no_browser=False, delay=0.5: app.YouTubeGateway(yt, allow_writes=write, sleep=lambda s: None)
     try:
-        assert app.main(["upload", "--approve", plan_id, "--batch-pause", "0"] + common) == app.EXIT_OK
+        assert app.main(["upload", "--approve", plan_id] + common) == app.EXIT_OK
     finally:
         app.connect = real
     assert len(yt.uploaded) == 3 and len(list((folder / "uploaded").iterdir())) == 3
@@ -529,11 +530,11 @@ def test_a_lost_answer_never_creates_a_second_copy(tmp_path=TMP / "_u20"):
     st, folder, plan, yt, gw, _ = landing_setup(tmp_path, 2)
     first = plan["files"][0]["title"]
     yt.after_store[first] = "timeout"
-    res = app.run_upload(gw, st, approve=plan["plan_id"], batch_pause=0)
+    res = app.run_upload(gw, st, approve=plan["plan_id"])
     assert res.uploaded == 2 and res.failed == 0 and res.recovered == 1
     assert len(yt.uploaded) == 2                                         # one copy of each, not three
     assert sorted(p.name for p in (folder / "uploaded").iterdir()) == sorted(f["name"] for f in plan["files"])
-    again = app.run_upload(gw, st, approve=plan["plan_id"], batch_pause=0, retry_failed=True)
+    again = app.run_upload(gw, st, approve=plan["plan_id"], retry_failed=True)
     assert again.uploaded == 0 and len(yt.uploaded) == 2
 
 
@@ -541,10 +542,10 @@ def test_stop_or_crash_right_after_the_video_arrived_does_not_upload_it_again(tm
     st, folder, plan, yt, gw, _ = landing_setup(tmp_path, 3)
     yt.after_store[plan["files"][0]["title"]] = "stop"
     with pytest.raises(KeyboardInterrupt):
-        app.run_upload(gw, st, approve=plan["plan_id"], batch_pause=0)
+        app.run_upload(gw, st, approve=plan["plan_id"])
     assert len(yt.uploaded) == 1                                          # arrived, but nothing was recorded yet
     assert app.load_upload_state(st.upload_state)["inflight"]            # ...except the journal entry
-    res = app.run_upload(gw, st, approve=plan["plan_id"], batch_pause=0)
+    res = app.run_upload(gw, st, approve=plan["plan_id"])
     assert res.recovered == 1 and res.uploaded == 2
     assert len(yt.uploaded) == 3 and len({u["title"] for u in yt.uploaded}) == 3
     assert not app.load_upload_state(st.upload_state)["inflight"]
@@ -557,7 +558,7 @@ def test_an_attempt_that_never_reached_youtube_is_simply_retried(tmp_path=TMP / 
     sig = app.file_signature(plan["files"][0]["name"], plan["files"][0]["size"], plan["files"][0]["mtime_ns"])
     state["inflight"][sig] = {"name": plan["files"][0]["name"], "title": title, "size": 1, "started": app.now_iso()}
     app.write_json(st.upload_state, state)                               # a Stop that happened BEFORE the video arrived
-    res = app.run_upload(gw, st, approve=plan["plan_id"], batch_pause=0)
+    res = app.run_upload(gw, st, approve=plan["plan_id"])
     assert res.recovered == 0 and res.uploaded == 1 and len(yt.uploaded) == 1
 
 
@@ -565,10 +566,10 @@ def test_a_title_already_on_the_channel_is_held_back_unless_allowed(tmp_path=TMP
     st, folder, plan, yt, gw, _ = landing_setup(tmp_path, 2)
     held = plan["files"][0]["title"]
     yt.titles["old1"] = (held, "private")                                 # e.g. a copy from an earlier, unrecorded attempt
-    res = app.run_upload(gw, st, approve=plan["plan_id"], batch_pause=0)
+    res = app.run_upload(gw, st, approve=plan["plan_id"])
     assert res.uploaded == 1 and res.held == 1 and [u["title"] for u in yt.uploaded] != [held]
     assert (folder / plan["files"][0]["name"]).exists()                   # the held file is left where it is
-    res = app.run_upload(gw, st, approve=plan["plan_id"], batch_pause=0, allow_existing_titles=True)
+    res = app.run_upload(gw, st, approve=plan["plan_id"], allow_existing_titles=True)
     assert res.uploaded == 1 and len(yt.uploaded) == 2
 
 
@@ -577,11 +578,13 @@ def test_two_different_files_with_the_same_title_are_still_both_uploaded(tmp_pat
     folder = tmp_path / "videos"
     folder.mkdir(parents=True)
     (folder / "2026-01-01 trip.mp4").write_bytes(b"a" * 10)
+    age((folder / "2026-01-01 trip.mp4"))
     (folder / "2026-01-01 trip.mov").write_bytes(b"b" * 11)               # same title, different clip (the scan warns)
+    age((folder / "2026-01-01 trip.mov"))
     plan = app.run_upload_scan(st, folder)
     yt = LandingYouTube()
     gw = app.YouTubeGateway(yt, allow_writes=True, sleep=lambda s: None)
-    res = app.run_upload(gw, st, approve=plan["plan_id"], batch_pause=0)
+    res = app.run_upload(gw, st, approve=plan["plan_id"])
     assert res.uploaded == 2 and res.held == 0 and len(yt.uploaded) == 2
 
 
@@ -593,6 +596,6 @@ def test_if_the_channel_cannot_be_read_nothing_is_uploaded(tmp_path=TMP / "_u25"
     def broken(*a, **k):
         raise FakeHttpError(500, "backendError")
     yt._pi_list = broken
-    res = app.run_upload(gw, st, approve=plan["plan_id"], batch_pause=0)
+    res = app.run_upload(gw, st, approve=plan["plan_id"])
     yt._pi_list = orig
     assert res.uploaded == 0 and yt.uploaded == [] and res.exit_code == app.EXIT_ERROR
