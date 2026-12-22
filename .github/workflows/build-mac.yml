@@ -16,14 +16,14 @@ jobs:
       fail-fast: false          # if one Mac type fails, the other still finishes
       matrix:
         include:
-          - runner: macos-latest        # Apple Silicon (M1 and newer)
+          - runner: macos-15            # Apple Silicon (M1 and newer)
             arch: arm64
           - runner: macos-15-intel      # Intel Macs
             arch: intel
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       # There is no ready-made cryptography package for Intel Macs, so it is compiled here. OPENSSL_STATIC builds
@@ -42,7 +42,7 @@ jobs:
           python -m pytest tests -q
       - name: Build the app (includes a self-test of the packaged app)
         run: bash ./build/build_mac.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: YT-Chrono-Archive-macOS-${{ matrix.arch }}
           path: |
